@@ -36,8 +36,11 @@ final class AddressSuggestions: NSPanel {
         let anchor = window.convertToScreen(field.convert(field.bounds, to: nil))
         let rowHeight: CGFloat = 30
         let height = CGFloat(urls.count) * rowHeight + 8
-        setFrame(NSRect(x: anchor.minX, y: anchor.minY - height - 4,
-                        width: anchor.width, height: height), display: false)
+        // The compact tab may only show a host. Keep matches readable
+        // without expanding the toolbar or pushing adjacent tabs aside.
+        let width = min(window.frame.width, max(400, anchor.width))
+        let left = max(window.frame.minX, min(anchor.midX - width / 2, window.frame.maxX - width))
+        setFrame(NSRect(x: left, y: anchor.minY - height - 4, width: width, height: height), display: false)
         while buttons.count < urls.count {
             let button = NSButton(title: "", target: self, action: #selector(choose(_:)))
             button.image = NSImage(systemSymbolName: "clock", accessibilityDescription: "History")

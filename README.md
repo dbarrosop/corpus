@@ -24,13 +24,13 @@ make run
 | --- | --- |
 | ⌘T / ⌥⌘T | New browser / terminal tab |
 | ⌘L | Focus location; from a terminal, open a browser tab |
-| ⌘K | Search tabs, workspaces and commands |
+| ⌘K | Search tabs, workspaces and commands. If the page handles ⌘K, press it again within two seconds for Corpus. |
 | ⌘, | Settings (General, Performance, Profiles and Extensions) |
 | ⌘O | Open project folder |
 | ⌥⌘[ / ⌥⌘] | Focus previous / next pane |
 | ⇧⌘Return | Zoom focused pane / restore split layout |
 | ⇧⌘J / ⇧⌘E / ⌥⌘R | Developer tools / Network / reload from origin |
-| ⌘R | Reload page; use the stop button during loading |
+| ⌘R | Reload page, or hover over the active tab’s icon and click Reload. The same button stops a page while it loads. |
 | ⌘F / ⌘G / ⇧⌘G | Find / next / previous (Escape to dismiss) |
 | ⌘B / ⇧⌘B | Add or remove a bookmark / show bookmarks |
 | ⌘Y / ⌥⌘J | Show history / downloads |
@@ -43,7 +43,9 @@ make run
 | ⇧⌘S | Toggle sidebar |
 | ⌘C / ⌘V | Copy / paste; ⌃C remains terminal interrupt |
 
-Use the split menu at the right of the toolbar to choose **either** type in either direction. Click a pane to focus it, drag a divider to resize it, and drag the sidebar edge to change width. Right-click a tab or workspace name to rename it. Clearing a tab's custom name restores automatic titles. Closing a tab from the sidebar closes the entire tree. Reopening restores layout, not a closed process.
+The toolbar centers the current workspace’s tabs in one row. The selected browser tab is the address field. Long addresses are clipped to fit; ⌘L selects the full URL. Click **+** for a new browser tab or Option-click for a terminal. When tabs don’t fit, use the down arrow beside **+** to see all of them. The workspace name beside the sidebar toggle stays visible with the sidebar open or closed. Click it to switch workspaces.
+
+Use the split menu at the right of the toolbar to choose **either** type in either direction. Click a pane to focus it, drag a divider to resize it, and drag the sidebar edge to change width. Right-click a tab or workspace name in the sidebar to rename it. Clearing a tab's custom name restores automatic titles. Closing a tab with its × in the sidebar or toolbar closes the entire tree. Reopening restores layout, not a closed process.
 
 Enter HTTP(S) addresses, hostnames, localhost ports or a search query. DuckDuckGo is the default. Localhost and loopback addresses default to HTTP; use an explicit scheme for other plain HTTP hosts. The profile selector at the foot of the sidebar switches to a workspace using the selected profile.
 

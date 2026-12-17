@@ -1,0 +1,170 @@
+import AppKit
+import XCTest
+@testable import Corpus
+
+final class CompactNavigationTests: XCTestCase {
+    func testCompactLayoutKeepsSelectionAndOffersOverflow() {
+        for width: CGFloat in [180, 260, 468, 782, 1400] {
+            for count in [1, 2, 4, 17, 100] {
+                for selection in [0, count / 2, count - 1] {
+                    let layout = CompactTabLayout(width: width, count: count, selected: selection)
+                    XCTAssertTrue(layout.visible.contains(selection))
+                    XCTAssertEqual(layout.overflow, layout.visible.count != count)
+                    XCTAssertGreaterThanOrEqual(layout.activeWidth, min(164, width - 56))
+                    XCTAssertLessThanOrEqual(layout.activeWidth, 208)
+                    XCTAssertLessThanOrEqual(layout.siblingWidth, 152)
+                    XCTAssertGreaterThanOrEqual(layout.startX, 0)
+                    XCTAssertLessThanOrEqual(layout.controlsX + (layout.overflow ? 56 : 28), width)
+                }
+            }
+        }
+        XCTAssertTrue(CompactTabLayout(width: 720, count: 0, selected: 0).visible.isEmpty)
+        for count in 1...4 {
+            let layout = CompactTabLayout(width: 1000, count: count, selected: 0, center: 420)
+            XCTAssertEqual((layout.startX + layout.controlsX) / 2, 420)
+            XCTAssertEqual(layout.activeWidth, 208)
+        }
+    }
+
+    @MainActor
+    func testWorkspacePickerWithBothSidebarStatesAndNarrowToolbar() async throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let toolbar = try XCTUnwrap(window.toolbar)
+        let strip = try XCTUnwrap(toolbar.items.compactMap { $0.view as? CompactTabStrip }.first)
+        let item = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "Workspace" })
+        let picker = try XCTUnwrap(item.view as? NSPopUpButton)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+        window.layoutIfNeeded()
+        XCTAssertTrue(item.isVisible)
+        XCTAssertEqual(picker.titleOfSelectedItem, model.session.workspace.name)
+        let initial = model.session.selectedWorkspace
+        let browser = model.browser
+        model.addWorkspace("Personal")
+        model.toggleSidebar()
+        window.layoutIfNeeded()
+        XCTAssertTrue(item.isVisible)
+        XCTAssertEqual(picker.numberOfItems, 2)
+        XCTAssertEqual(picker.indexOfSelectedItem, 1)
+        XCTAssertEqual(picker.titleOfSelectedItem, "Personal")
+        picker.selectItem(at: 0)
+        XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
+        XCTAssertEqual(model.session.selectedWorkspace, initial)
+        XCTAssertTrue(model.browser === browser)
+        XCTAssertTrue(model.session.sidebarHidden)
+        let name = String(repeating: "Large workspace ", count: 8)
+        model.renameWorkspace(initial, name: name)
+        XCTAssertEqual(picker.titleOfSelectedItem, name)
+        model.newBrowser()
+        window.setContentSize(NSSize(width: 720, height: 480))
+        window.layoutIfNeeded()
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertTrue(item.isVisible)
+        XCTAssertGreaterThan(picker.bounds.width, 40)
+        XCTAssertLessThanOrEqual(picker.alignmentRect(forFrame: picker.frame).width, 136)
+        XCTAssertTrue(strip.window === window)
+        XCTAssertGreaterThanOrEqual(strip.bounds.width, 220)
+        model.toggleSidebar()
+        window.layoutIfNeeded()
+        XCTAssertTrue(item.isVisible)
+        XCTAssertEqual(picker.titleOfSelectedItem, name)
+        picker.selectItem(at: 1)
+        XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
+        XCTAssertEqual(model.session.workspace.name, "Personal")
+        XCTAssertFalse(model.session.sidebarHidden)
+    }
+
+    @MainActor
+    func testCloseLastTabAndReopenAddressField() async throws {
+        var session = Session()
+        session.sidebarHidden = true
+        let model = WorkspaceController(session: session)
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let toolbar = try XCTUnwrap(window.toolbar)
+        let strip = try XCTUnwrap(toolbar.items.compactMap { $0.view as? CompactTabStrip }.first)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+        window.layoutIfNeeded()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let field = try XCTUnwrap(editor.delegate as? NSTextField)
+        let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        let close = try XCTUnwrap(buttons.first { $0.toolTip == "Close Tab" })
+        let tab = try XCTUnwrap(model.session.tab)
+        model.togglePin(tab.id)
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertTrue(close.isHidden)
+        model.togglePin(tab.id)
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertFalse(close.isHidden)
+        close.performClick(nil)
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertTrue(model.session.workspace.tabs.isEmpty)
+        XCTAssertTrue(field.isHiddenOrHasHiddenAncestor)
+        model.newBrowser()
+        XCTAssertFalse(field.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue((window.firstResponder as? NSTextView)?.delegate === field)
+    }
+
+    @MainActor
+    func testCompactTabsFollowSelectionAndEdits() async throws {
+        var session = Session()
+        let first = try XCTUnwrap(session.tab?.id)
+        session.workspace.insert(Tab(.browser(nil)))
+        let middle = try XCTUnwrap(session.tab?.id)
+        session.workspace.insert(Tab(.browser(nil)))
+        let last = try XCTUnwrap(session.tab?.id)
+        session.workspace.selection = middle
+        let model = WorkspaceController(session: session)
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let toolbar = try XCTUnwrap(window.toolbar)
+        let strip = try XCTUnwrap(toolbar.items.compactMap { $0.view as? CompactTabStrip }.first)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+        model.renameTab(first, name: "Documentation")
+        model.renameTab(last, name: "Project Dashboard")
+        window.layoutIfNeeded()
+        controller.focusAddress()
+        strip.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let field = try XCTUnwrap(editor.delegate as? NSTextField)
+        XCTAssertTrue(field.isDescendant(of: strip))
+        XCTAssertEqual(field.alignment, .center)
+        XCTAssertEqual(field.convert(field.bounds, to: nil).midX, window.frame.width / 2, accuracy: 1)
+        editor.insertText("https://example.org/doc", replacementRange: NSRange(location: 0, length: 0))
+        model.togglePin(first)
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.string, "https://example.org/doc")
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertGreaterThan(strip.bounds.width, 500)
+        XCTAssertTrue(toolbar.items.allSatisfy(\.isVisible))
+
+        let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        let docs = try XCTUnwrap(buttons.first { $0.toolTip == "Documentation" })
+        let dashboard = try XCTUnwrap(buttons.first { $0.toolTip == "Project Dashboard" })
+        XCTAssertLessThan(docs.convert(NSPoint.zero, to: strip).x, field.convert(NSPoint.zero, to: strip).x)
+        XCTAssertGreaterThan(dashboard.convert(NSPoint.zero, to: strip).x, field.convert(NSPoint.zero, to: strip).x)
+        XCTAssertEqual(model.live.count, 1)
+        docs.performClick(nil)
+        XCTAssertEqual(model.session.tab?.id, first)
+        XCTAssertEqual(model.live.count, 2)
+        model.closeTab(last)
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertNil(dashboard.window)
+        let menu = strip.tabsMenu()
+        XCTAssertEqual(menu.items.count, 2)
+        XCTAssertEqual(menu.items.first?.state, .on)
+        menu.performActionForItem(at: 1)
+        XCTAssertEqual(model.session.tab?.id, middle)
+        let add = try XCTUnwrap(strip.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip?.contains("New Tab") == true })
+        add.performClick(nil)
+        XCTAssertEqual(model.session.workspace.tabs.count, 3)
+        XCTAssertTrue((window.firstResponder as? NSTextView)?.delegate === field)
+    }
+}

@@ -5,14 +5,24 @@ final class WorkspaceWindow: NSWindow {
     var onPane: ((UUID) -> Void)?
     var onCycle: ((Int) -> Void)?
     var onInput: ((UUID) -> Void)?
+    var onPalette: (() -> Void)?
+    private weak var shortcutPage: WKWebView?
+    private var shortcutTime: TimeInterval = 0
+
+    override func resignKey() {
+        shortcutPage = nil
+        super.resignKey()
+    }
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            shortcutPage = nil
             trackPane(contentView?.hitTest(event.locationInWindow), input: true)
         } else if event.type == .keyDown, !(firstResponder is TerminalView),
                   !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v" {
             // WebKit can use a child view as first responder. Record input
             // without re-selecting the pane on every character.
+            shortcutPage = nil
             trackPane(firstResponder as? NSView, input: true, focus: false)
         }
         super.sendEvent(event)
@@ -36,10 +46,35 @@ final class WorkspaceWindow: NSWindow {
         }
     }
 
+    private func handlePaletteShortcut(_ event: NSEvent, flags: NSEvent.ModifierFlags) -> Bool {
+        guard event.type == .keyDown, !event.isARepeat else { return false }
+        guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "k",
+              let view = firstResponder as? NSView,
+              let page = sequence(first: view, next: { $0.superview }).first(where: { $0 is WKWebView }) as? WKWebView
+        else {
+            shortcutPage = nil
+            return false
+        }
+
+        // WebKit can send unhandled events back with the original timestamp.
+        // Leave the first press on the normal WebKit → menu path, and take
+        // only a distinct second press on the same page.
+        let elapsed = event.timestamp - shortcutTime
+        if shortcutPage === page, elapsed > 0, elapsed <= 2, let onPalette {
+            shortcutPage = nil
+            onPalette()
+            return true
+        }
+        shortcutPage = page
+        shortcutTime = event.timestamp
+        return false
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if handlePaletteShortcut(event, flags: flags) { return true }
         // AppKit field editors can otherwise consume Control-Tab as focus
         // traversal. No other Control sequences are reserved by the host.
-        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
         if event.keyCode == 48, flags == [.control] || flags == [.control, .shift], let onCycle {
             onCycle(flags.contains(.shift) ? -1 : 1)
             return true
@@ -94,6 +129,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if case .browser(let browser) = model?.live[id] { browser.receivedInput = true }
         }
         window.onCycle = { [weak model] in model?.cycle($0) }
+        window.onPalette = { [weak self] in self?.showPalette() }
         model.onUpdate = { [weak self] in self?.update($0) }
         model.onSaveError = { [weak self] in self?.report($0) }
     }
@@ -125,6 +161,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         case .status:
             break
         }
+        if change == .layout || change == .sidebar { navigation.updateWorkspacePicker() }
         navigation.update(forceAddress: change == .focus || change == .layout)
         let title = model.session.tab.map(model.title(for:)) ?? model.session.workspace.name
         window.title = title

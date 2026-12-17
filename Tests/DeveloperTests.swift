@@ -46,6 +46,71 @@ final class DeveloperTests: XCTestCase {
     }
 
     @MainActor
+    func testDoubleCommandKOverridesPageShortcut() async throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let previousMenu = NSApp.mainMenu
+        NSApp.mainMenu = controller.makeMenu()
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer {
+            controller.commandPalette?.orderOut(nil)
+            window.orderOut(nil)
+            NSApp.mainMenu = previousMenu
+            model.shutdown()
+        }
+        let page = try XCTUnwrap(model.browser?.webView)
+        page.loadHTMLString("""
+            <title>Shortcut</title><input id="search">
+            <script>
+            window.presses = 0;
+            addEventListener("keydown", event => {
+                if (event.metaKey && event.key === "k") {
+                    event.preventDefault();
+                    window.presses++;
+                    document.querySelector("input").focus();
+                }
+            });
+            </script>
+            """, baseURL: nil)
+        for _ in 0..<100 where page.title != "Shortcut" { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(window.makeFirstResponder(page))
+        func press(_ time: TimeInterval, repeatKey: Bool = false) throws {
+            let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                     timestamp: time, windowNumber: window.windowNumber, context: nil,
+                                                     characters: "k", charactersIgnoringModifiers: "k",
+                                                     isARepeat: repeatKey, keyCode: 40))
+            // The hosted app need not be frontmost, so target its window.
+            XCTAssertTrue(window.performKeyEquivalent(with: key))
+        }
+        func expectPagePresses(_ expected: Int) async throws {
+            // WebKit queues keys until the previous one has been acknowledged.
+            for _ in 0..<100 {
+                let count = try await page.evaluateJavaScript("window.presses") as? Int
+                if count == expected { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTFail("Expected \(expected) key events in the page")
+        }
+
+        let start = ProcessInfo.processInfo.systemUptime
+        try press(start)
+        try await expectPagePresses(1)
+        XCTAssertNil(controller.commandPalette)
+        try press(start + 0.3, repeatKey: true)
+        try await expectPagePresses(2)
+        XCTAssertNil(controller.commandPalette)
+        try press(start + 2.2)
+        try await expectPagePresses(3)
+        XCTAssertNil(controller.commandPalette)
+        try press(start + 3.8)
+        XCTAssertTrue(controller.commandPalette?.isVisible == true)
+        let afterOverride = try await page.evaluateJavaScript("window.presses") as? Int
+        XCTAssertEqual(afterOverride, 3)
+    }
+
+    @MainActor
     func testPaletteSwitchAndDispatch() async throws {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)

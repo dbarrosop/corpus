@@ -102,7 +102,7 @@ final class WorkspaceController {
             if !value.askCamera { await browser.webView.setCameraCaptureState(.none) }
             if !value.askMicrophone { await browser.webView.setMicrophoneCaptureState(.none) }
         }
-        onUpdate?(.status)
+        onUpdate?(.sidebar)
     }
 
     func createProfile(_ name: String) {
@@ -254,7 +254,11 @@ final class WorkspaceController {
     private func setTitle(_ title: String, for id: UUID) {
         let text = String(title.prefix(256)).trimmingCharacters(in: .whitespacesAndNewlines)
         let value = text.isEmpty ? nil : text
-        if titles[id] != value { titles[id] = value }
+        if titles[id] != value {
+            titles[id] = value
+            // The compact strip also shows titles from inactive tabs.
+            if session.tab?.focus != id { onUpdate?(.status) }
+        }
     }
 
     func select(_ workspaceID: UUID, tab tabID: UUID? = nil) {
@@ -329,7 +333,10 @@ final class WorkspaceController {
         moveTab(current.id, to: session.selectedWorkspace, relativeTo: neighbor, after: direction > 0)
     }
 
-    func togglePin(_ id: UUID) { session.togglePin(id) }
+    func togglePin(_ id: UUID) {
+        session.togglePin(id)
+        onUpdate?(.status)
+    }
 
     @discardableResult
     func moveTab(_ id: UUID, to workspace: UUID, relativeTo anchor: UUID? = nil, after: Bool = false) -> Bool {
@@ -340,7 +347,10 @@ final class WorkspaceController {
     func move(_ item: LayoutItem, to destination: LayoutDestination) -> Bool {
         let old = session.tab?.id
         guard session.move(item, to: destination) else { return false }
-        if case .tab = item, case .insert = destination, old == session.tab?.id { return true }
+        if case .tab = item, case .insert = destination, old == session.tab?.id {
+            onUpdate?(.status)
+            return true
+        }
         showSelection()
         return true
     }
@@ -407,6 +417,7 @@ final class WorkspaceController {
         } else {
             release(id)
             if session.tab?.id == session.workspaces[group].tabs[tab].id { showSelection() }
+            else { onUpdate?(.status) }
         }
     }
 
@@ -443,6 +454,7 @@ final class WorkspaceController {
             session.closedTabs = Array(((session.closedTabs ?? []) + [item]).suffix(20))
         }
         if wasSelected { showSelection() }
+        else { onUpdate?(.sidebar) }
     }
 
     func reopen() {
@@ -492,6 +504,7 @@ final class WorkspaceController {
     func renameWorkspace(_ id: UUID, name: String) {
         guard let index = session.workspaces.firstIndex(where: { $0.id == id }) else { return }
         session.workspaces[index].name = name
+        onUpdate?(.sidebar)
     }
 
     func renameTab(_ id: UUID, name: String) {

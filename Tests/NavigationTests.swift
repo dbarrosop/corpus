@@ -166,6 +166,52 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactAddressIconReloadsTheFocusedPage() async throws {
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+        let browser = try XCTUnwrap(model.browser)
+        let field = try XCTUnwrap((window.firstResponder as? NSTextView)?.delegate as? NSTextField)
+        let tab = try XCTUnwrap(field.superview)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/long/path/to/a/document?view=full"))
+        field.stringValue = url.absoluteString
+        XCTAssertTrue(field.sendAction(field.action, to: field.target))
+        try await waitFor(browser.webView, path: url.path)
+        window.layoutIfNeeded()
+        XCTAssertEqual(field.stringValue, url.absoluteString)
+        XCTAssertEqual(field.lineBreakMode, .byTruncatingTail)
+        XCTAssertLessThanOrEqual(tab.bounds.width, 208)
+        XCTAssertEqual(tab.convert(tab.bounds, to: nil).midX, window.frame.width / 2, accuracy: 1)
+        let icon = try XCTUnwrap(tab.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Reload Page" })
+        XCTAssertTrue(icon.trackingAreas.contains { $0.owner as? NSView === tab })
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                                                  windowNumber: window.windowNumber, context: nil,
+                                                  eventNumber: 0, trackingNumber: 0, userData: nil))
+        }
+        tab.mouseExited(with: try event(.mouseExited))
+        let globe = try XCTUnwrap(icon.image?.tiffRepresentation)
+        tab.mouseEntered(with: try event(.mouseEntered))
+        XCTAssertNotEqual(icon.image?.tiffRepresentation, globe)
+        _ = try await browser.webView.evaluateJavaScript("document.title = 'Edited'")
+        icon.performClick(nil)
+        try await waitFor(browser.webView, path: url.path)
+        XCTAssertEqual(browser.title, "Local page")
+        tab.mouseExited(with: try event(.mouseExited))
+        XCTAssertEqual(icon.image?.tiffRepresentation, globe)
+        controller.focusAddress()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertEqual(editor.string, url.absoluteString)
+        editor.insertText("/more", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        XCTAssertEqual(editor.string, url.absoluteString + "/more")
+    }
+
+    @MainActor
     func testAddressBarAndLocalhostHistory() async throws {
         let (listener, port) = try await startServer()
         defer { listener.cancel() }
@@ -279,6 +325,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(model.library.suggestions(for: editor.string, in: model.profile), [second, first])
         let popup = try XCTUnwrap(panel())
+        XCTAssertGreaterThanOrEqual(popup.frame.width, 400)
         XCTAssertTrue(window.firstResponder === editor)
         XCTAssertNil(popup.selection)
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))

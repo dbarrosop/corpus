@@ -7,12 +7,14 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     private let field = NSTextField()
     private let suggestions = AddressSuggestions()
     private let progress = NSProgressIndicator()
+    private lazy var tabs = CompactTabStrip(model: model, field: field, progress: progress)
     private let bar = NSToolbar(identifier: "Corpus.Navigation")
     private let back = NSToolbarItem(itemIdentifier: .init("Back"))
     private let forward = NSToolbarItem(itemIdentifier: .init("Forward"))
-    private let refresh = NSToolbarItem(itemIdentifier: .init("Refresh"))
     private let address = NSToolbarItem(itemIdentifier: .init("Address"))
     private let sidebar = NSToolbarItem(itemIdentifier: .init("Sidebar"))
+    private let workspace = NSToolbarItem(itemIdentifier: .init("Workspace"))
+    private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let split = NSMenuToolbarItem(itemIdentifier: .init("Split"))
     private let bookmark = NSToolbarItem(itemIdentifier: .init("Bookmark"))
     private let library = NSToolbarItem(itemIdentifier: .init("Library"))
@@ -22,16 +24,26 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     private weak var actionHost: (any BrowserExtensions)?
     private var actions: [(id: String, item: NSToolbarItem)] = []
     private var items: [NSToolbarItem] {
-        [sidebar, back, forward, refresh, address] + actions.map(\.item) + [bookmark, library, downloads, split]
+        [sidebar, workspace, back, forward, address] + actions.map(\.item) + [bookmark, library, downloads, split]
     }
 
     init(model: WorkspaceController) {
         self.model = model
         super.init()
         configure(sidebar, "sidebar.left", "Toggle Sidebar", #selector(toggleSidebar))
+        picker.isBordered = false
+        picker.lineBreakMode = .byTruncatingTail
+        picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        picker.widthAnchor.constraint(lessThanOrEqualToConstant: 136).isActive = true
+        picker.setAccessibilityLabel("Switch Workspace")
+        picker.target = self
+        picker.action = #selector(switchWorkspace)
+        workspace.view = picker
+        workspace.label = "Workspace"
+        workspace.visibilityPriority = .high
+        updateWorkspacePicker()
         configure(back, "chevron.left", "Back", #selector(goBack))
         configure(forward, "chevron.right", "Forward", #selector(goForward))
-        configure(refresh, "arrow.clockwise", "Reload", #selector(reloadOrStop))
         configure(split, "rectangle.split.2x1", "Split Pane", nil)
         configure(bookmark, "star", "Bookmark Page", #selector(saveBookmark))
         configure(library, "books.vertical", "Browser Library", #selector(showLibrary))
@@ -47,11 +59,14 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         split.menu = menu
 
         suggestions.onChoose = { [weak self] url in self?.navigate(to: url) }
-        field.placeholderString = "Search or enter an address"
-        field.bezelStyle = .roundedBezel
-        field.lineBreakMode = .byTruncatingTail
-        field.cell?.isScrollable = true
+        field.placeholderString = "Search or enter URL"
+        field.alignment = .center
+        field.isBezeled = false
+        field.drawsBackground = false
         field.usesSingleLineMode = true
+        // Explicitly enabling cell scrolling resets the idle display to
+        // hard clipping. The single-line field editor scrolls independently.
+        field.lineBreakMode = .byTruncatingTail
         field.target = self
         field.action = #selector(submit)
         field.delegate = self
@@ -64,26 +79,8 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         progress.controlSize = .mini
         progress.maxValue = 1
         progress.isHidden = true
-        let container = NSView()
-        container.addSubview(field)
-        container.addSubview(progress)
-        field.translatesAutoresizingMaskIntoConstraints = false
-        progress.translatesAutoresizingMaskIntoConstraints = false
-        let preferred = container.widthAnchor.constraint(equalToConstant: 680)
-        preferred.priority = .defaultLow
-        NSLayoutConstraint.activate([
-            preferred, container.widthAnchor.constraint(greaterThanOrEqualToConstant: 180),
-            container.heightAnchor.constraint(equalToConstant: 28),
-            field.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            field.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            field.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            progress.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
-            progress.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            progress.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            progress.heightAnchor.constraint(equalToConstant: 2)
-        ])
-        address.view = container
-        address.label = "Address"
+        address.view = tabs
+        address.label = "Tabs and Address"
         address.visibilityPriority = .high
         bar.displayMode = .iconOnly
         bar.delegate = self
@@ -106,13 +103,11 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        items.map(\.itemIdentifier) + [.flexibleSpace]
+        items.map(\.itemIdentifier)
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [sidebar.itemIdentifier, back.itemIdentifier, forward.itemIdentifier, refresh.itemIdentifier,
-         .flexibleSpace, address.itemIdentifier] + actions.map(\.item.itemIdentifier)
-            + [.flexibleSpace, bookmark.itemIdentifier, library.itemIdentifier, downloads.itemIdentifier, split.itemIdentifier]
+        items.map(\.itemIdentifier)
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -184,6 +179,36 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         }
     }
 
+    func updateWorkspacePicker() {
+        let session = model.session
+        // Build menu items directly: addItem(withTitle:) on NSPopUpButton
+        // drops duplicates, but two workspaces can have the same name.
+        if picker.numberOfItems != session.workspaces.count ||
+            zip(picker.itemArray, session.workspaces).contains(where: { item, group in
+                item.representedObject as? UUID != group.id || item.title != group.name ||
+                    item.subtitle != session.profile(for: group).name
+            }) {
+            picker.removeAllItems()
+            for group in session.workspaces {
+                let profile = session.profile(for: group)
+                let item = NSMenuItem(title: group.name, action: nil, keyEquivalent: "")
+                item.representedObject = group.id
+                item.subtitle = profile.name
+                if profile.isPrivate {
+                    item.image = NSImage(systemSymbolName: "eye.slash", accessibilityDescription: "Private")
+                }
+                picker.menu?.addItem(item)
+            }
+        }
+        if picker.indexOfSelectedItem != session.workspaceIndex { picker.selectItem(at: session.workspaceIndex) }
+        picker.toolTip = session.workspace.name + " · " + model.profile.name
+    }
+
+    @objc private func switchWorkspace() {
+        guard let id = picker.selectedItem?.representedObject as? UUID, id != model.session.selectedWorkspace else { return }
+        model.select(id)
+    }
+
     func update(forceAddress: Bool = false) {
         let session = model.browser
         // Page loading progress updates frequently. Only re-resolve WebKit
@@ -199,17 +224,12 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         bookmark.image = NSImage(systemSymbolName: saved ? "star.fill" : "star", accessibilityDescription: bookmark.toolTip)
         back.isEnabled = session?.webView.canGoBack == true
         forward.isEnabled = session?.webView.canGoForward == true
-        refresh.isEnabled = session != nil
-        refresh.toolTip = loading ? "Stop" : "Reload"
-        refresh.image = NSImage(systemSymbolName: loading ? "xmark" : "arrow.clockwise", accessibilityDescription: refresh.toolTip)
         split.isEnabled = model.session.tab != nil
         progress.isHidden = !loading
         progress.doubleValue = session?.webView.estimatedProgress ?? 0
         field.isEditable = session != nil
         field.isSelectable = session != nil
-        field.alignment = session == nil ? .center : .natural
-        field.isBezeled = session != nil
-        field.drawsBackground = session != nil
+        tabs.needsLayout = true
         if forceAddress || field.currentEditor() == nil {
             suggestions.dismiss()
             field.stringValue = session?.address ?? model.session.tab.map(model.title(for:)) ?? "Corpus"
@@ -221,6 +241,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     func focusAddress() {
         suggestions.dismiss()
         guard model.browser != nil else { return }
+        tabs.layoutSubtreeIfNeeded()
         field.window?.makeFirstResponder(field)
         field.selectText(nil)
     }
@@ -231,11 +252,6 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     @objc private func toggleSidebar() { model.toggleSidebar() }
     @objc private func goBack() { model.browser?.webView.goBack() }
     @objc private func goForward() { model.browser?.webView.goForward() }
-    @objc private func reloadOrStop() {
-        guard let browser = model.browser else { return }
-        if browser.webView.isLoading { browser.webView.stopLoading() }
-        else { browser.reload() }
-    }
     @objc private func splitPane(_ item: NSMenuItem) {
         model.split(item.tag.isMultiple(of: 2) ? .right : .below, browser: item.tag < 2)
     }

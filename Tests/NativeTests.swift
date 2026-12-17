@@ -40,6 +40,33 @@ final class NativeTests: XCTestCase {
     }
 
     @MainActor
+    func testDroppedPathsUseOnlyFileURLsAndEscapeEachArgument() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let item = NSPasteboardItem()
+        let file = URL(fileURLWithPath: #"/tmp/it's $(a);[b]\c*.png"#, isDirectory: false)
+        item.setString(file.absoluteString, forType: .fileURL)
+        item.setString("not the path\n", forType: .string)
+        let folder = URL(fileURLWithPath: "/tmp/🐈‍⬛ & 100%", isDirectory: true)
+        XCTAssertTrue(board.writeObjects([item, folder as NSURL]))
+        XCTAssertEqual(TerminalView.droppedPaths(from: board),
+                       #"/tmp/it\'s\ \$\(a\)\;\[b\]\\c\*.png /tmp/🐈‍⬛\ \&\ 100%"#)
+
+        board.clearContents()
+        board.setString("file:///tmp/only-text", forType: .string)
+        XCTAssertNil(TerminalView.droppedPaths(from: board))
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([try XCTUnwrap(NSURL(string: "https://example.com/image.png"))]))
+        XCTAssertNil(TerminalView.droppedPaths(from: board))
+        for code in ["%00", "%09", "%0A", "%0D", "%1B", "%7F"] {
+            board.clearContents()
+            let unsafe = try XCTUnwrap(NSURL(string: "file:///tmp/one\(code)two"))
+            XCTAssertTrue(board.writeObjects([folder as NSURL, unsafe]))
+            XCTAssertNil(TerminalView.droppedPaths(from: board), "Unsafe path with \(code)")
+        }
+    }
+
+    @MainActor
     func testRealTerminal() async throws {
         let terminal = TerminalView(directory: NSHomeDirectory())
         let window = NSWindow(contentRect: terminal.frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -76,6 +103,21 @@ final class NativeTests: XCTestCase {
             return String(cString: text.text).contains("corpus-input")
         }
         XCTAssertTrue(terminal.text(selectionOnly: false)?.contains("corpus-input") == true)
+
+        let drag = NSPasteboard.withUniqueName()
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { drag.releaseGlobally(); clipboard.releaseGlobally() }
+        terminal.pasteboard = clipboard
+        clipboard.setString("unchanged", forType: .string)
+        XCTAssertTrue(terminal.registeredDraggedTypes.contains(.fileURL))
+        XCTAssertTrue(drag.writeObjects([NSURL(fileURLWithPath: "/tmp/My File.png")]))
+        window.makeFirstResponder(nil)
+        XCTAssertTrue(terminal.dropFiles(from: drag))
+        XCTAssertTrue(window.firstResponder === terminal)
+        XCTAssertEqual(clipboard.string(forType: .string), "unchanged")
+        try await eventually {
+            terminal.text(selectionOnly: false)?.contains(#"/tmp/My\ File.png"#) == true
+        }
     }
 
     @MainActor

@@ -123,6 +123,7 @@ final class SSHTests: XCTestCase {
             model.showSelection()
             let terminal = try XCTUnwrap(model.terminal)
             XCTAssertEqual(terminal.pendingSSH, destination)
+            XCTAssertFalse(terminal.registeredDraggedTypes.contains(.fileURL))
             XCTAssertNil(terminal.surface)
             XCTAssertFalse(terminal.needsConfirmation)
             terminal.resolveSSH(.tmux("unsafe;name"))
@@ -142,6 +143,7 @@ final class SSHTests: XCTestCase {
             terminal.resolveSSH(.local)
             XCTAssertNil(terminal.pendingSSH)
             XCTAssertNotNil(terminal.surface)
+            XCTAssertTrue(terminal.registeredDraggedTypes.contains(.fileURL))
             XCTAssertTrue(window.firstResponder === terminal)
             // Quit immediately, before the new PTY is necessarily ready.
         }

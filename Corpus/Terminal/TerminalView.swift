@@ -90,6 +90,7 @@ final class TerminalView: NSView {
             }
         }
         if let surface {
+            registerForDraggedTypes([.fileURL])
             ghostty_surface_set_focus(surface, false)
             updateAppearance()
         } else {
@@ -148,6 +149,7 @@ final class TerminalView: NSView {
         onOpen = nil
         onFocus = nil
         guard let surface else { return }
+        unregisterDraggedTypes()
         self.surface = nil
         ghostty_surface_free(surface)
     }

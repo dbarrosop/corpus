@@ -143,3 +143,47 @@ extension TerminalView: @MainActor NSTextInputClient {
         return window.convertToScreen(convert(rect, to: nil))
     }
 }
+
+extension TerminalView {
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard let surface, !ghostty_surface_process_exited(surface),
+              sender.draggingSourceOperationMask.contains(.copy),
+              sender.draggingPasteboard.types?.contains(.fileURL) == true else { return [] }
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        dropFiles(from: sender.draggingPasteboard)
+    }
+
+    func dropFiles(from board: NSPasteboard) -> Bool {
+        guard surface != nil, let text = Self.droppedPaths(from: board),
+              let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+              window.makeFirstResponder(self), window.firstResponder === self,
+              let surface, !ghostty_surface_process_exited(surface) else { return false }
+        text.withCString { ghostty_surface_paste_text(surface, $0, UInt(text.utf8.count)) }
+        return true
+    }
+
+    static func droppedPaths(from board: NSPasteboard) -> String? {
+        guard let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+                as? [URL], !urls.isEmpty else { return nil }
+
+        // Escape each path separately, leaving only the separators unescaped.
+        // Control bytes can act as keystrokes even inside a quoted argument.
+        let special = CharacterSet(charactersIn: "\\ ()[]{}<>\"'`!#$&;|*?~^")
+        var text = ""
+        for url in urls {
+            var path = url.path(percentEncoded: false)
+            guard url.isFileURL, path.hasPrefix("/") else { return nil }
+            if path != "/", path.hasSuffix("/") { path.removeLast() }
+            if !text.isEmpty { text.append(" ") }
+            for scalar in path.unicodeScalars {
+                guard scalar.properties.generalCategory != .control, !CharacterSet.newlines.contains(scalar) else { return nil }
+                if special.contains(scalar) { text.append("\\") }
+                text.unicodeScalars.append(scalar)
+            }
+        }
+        return text
+    }
+}

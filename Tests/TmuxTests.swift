@@ -131,6 +131,38 @@ final class TmuxTests: XCTestCase {
     }
 
     @MainActor
+    func testTmuxPassesNotificationsAndBellsToGhostty() async throws {
+        let server = try TestServer()
+        let session = try server.start("alerts")
+        defer { _ = try? server.run("kill-server") }
+        try server.run("set", "-g", "allow-passthrough", "on")
+        try server.run("set", "-g", "bell-action", "any")
+        let terminal = TerminalView(directory: "/tmp", reattach: session, tmux: server.tmux)
+        defer { terminal.close() }
+        var alerts = 0
+        terminal.onNotification = { alerts += 1 }
+        for _ in 0..<100 {
+            if let tty = terminal.ttyName, server.tmux.clients()[tty] == session { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let tty = try XCTUnwrap(terminal.ttyName)
+        XCTAssertEqual(server.tmux.clients()[tty], session)
+
+        // Write output to the isolated cat pane, not input to a user's shell.
+        let path = try server.run("display-message", "-p", "#{pane_tty}").trimmingCharacters(in: .newlines)
+        let output = try XCTUnwrap(FileHandle(forWritingAtPath: path))
+        defer { try? output.close() }
+        let esc = "\u{1B}"
+        let message = "\(esc)Ptmux;\(esc)\(esc)]777;notify;Corpus;Ready\(esc)\(esc)\\\(esc)\\"
+        try output.write(contentsOf: Data(message.utf8))
+        for _ in 0..<100 where alerts == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(alerts, 1)
+        try output.write(contentsOf: Data([7]))
+        for _ in 0..<100 where alerts == 1 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(alerts, 2)
+    }
+
+    @MainActor
     func testTmuxCanSendTitlesThroughTheTerminalWithoutClientDiscovery() async throws {
         let server = try TestServer()
         let session = try server.start("remote")

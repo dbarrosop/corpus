@@ -35,6 +35,31 @@ final class LayoutEditingTests: XCTestCase {
     }
 
     @MainActor
+    func testSplitAlertsClearOnlyForTheAcknowledgedPane() throws {
+        let model = WorkspaceController(session: Session())
+        defer { model.shutdown() }
+        model.newTerminal()
+        let first = try XCTUnwrap(model.terminal)
+        model.split(.right)
+        let second = try XCTUnwrap(model.terminal)
+        let tab = try XCTUnwrap(model.session.tab)
+        let snapshot = model.session.snapshot
+        first.onCommandFinished?(1, 11_000_000_000)
+        second.onNotification?()
+        XCTAssertEqual(model.alert(in: tab), .notification)
+        XCTAssertEqual(model.session.snapshot, snapshot)
+        model.focus(tab.focus)
+        XCTAssertEqual(model.alert(in: tab), .command(1))
+        model.cyclePane(1)
+        XCTAssertNil(model.alert(in: tab))
+        second.onNotification?()
+        XCTAssertEqual(model.alert(in: tab), .notification)
+        second.onClose?(false)
+        XCTAssertNil(model.alert(in: tab))
+        XCTAssertNil(second.onNotification)
+    }
+
+    @MainActor
     func testEditAndTransplantLiveTree() async throws {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)
@@ -55,9 +80,9 @@ final class LayoutEditingTests: XCTestCase {
         let other = try XCTUnwrap(model.browser)
         model.selectIndex(0)
         terminal.onCommandFinished?(1, 200_000_000)
-        XCTAssertNil(model.completion(in: source))
+        XCTAssertNil(model.alert(in: source))
         terminal.onCommandFinished?(1, 11_000_000_000)
-        XCTAssertEqual(model.completion(in: source), 1)
+        XCTAssertEqual(model.alert(in: source), .command(1))
         model.joinTab(source.id, direction: .right)
         XCTAssertTrue(model.browser === other)
         XCTAssertTrue(model.session.tab?.isPinned == true)
@@ -75,7 +100,7 @@ final class LayoutEditingTests: XCTestCase {
         XCTAssertEqual(model.session.snapshot.tab?.root.panes.count, 3)
         model.cyclePane(1)
         XCTAssertTrue(terminal.window === window)
-        XCTAssertNil(model.completion(in: source))
+        XCTAssertNil(model.alert(in: source))
         XCTAssertNil(other.webView.window)
         model.toggleZoom()
         XCTAssertTrue(other.webView.window === window)

@@ -10,6 +10,7 @@ final class TerminalView: NSView {
     var onDirectory: ((String) -> Void)?
     var onOpen: ((URL) -> Void)?
     var onClose: ((Bool) -> Void)?
+    var onNotification: (() -> Void)?
     var onCommandFinished: ((Int16, UInt64) -> Void)?
     var onFocus: (() -> Void)?
     var marked = NSAttributedString()
@@ -143,6 +144,7 @@ final class TerminalView: NSView {
     func close() {
         pendingSSH = nil
         onClose = nil
+        onNotification = nil
         onCommandFinished = nil
         onTitle = nil
         onDirectory = nil

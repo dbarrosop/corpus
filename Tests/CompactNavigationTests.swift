@@ -251,6 +251,60 @@ final class CompactNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testTerminalAlertsUpdateLiveTabsWithoutDisruptingAddressEditing() throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let strip = try XCTUnwrap(window.toolbar?.items.compactMap { $0.view as? CompactTabStrip }.first)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); model.shutdown() }
+        model.newTerminal()
+        let terminal = try XCTUnwrap(model.terminal)
+        let tab = try XCTUnwrap(model.session.tab)
+        model.renameTab(tab.id, name: "Build")
+        model.selectIndex(0)
+        window.layoutIfNeeded()
+        controller.focusAddress()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("draft", replacementRange: NSRange(location: NSNotFound, length: 0))
+
+        func badges() -> [NSImageView] {
+            strip.layoutSubtreeIfNeeded()
+            return strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSImageView }.filter { !$0.isHidden }
+        }
+        XCTAssertTrue(badges().isEmpty)
+        terminal.onCommandFinished?(0, 10_000_000_000)
+        XCTAssertEqual(badges().first?.contentTintColor, .systemGreen)
+        terminal.onNotification?()
+        terminal.onCommandFinished?(1, 15_000_000_000)
+        XCTAssertEqual(model.alert(for: tab.current), .notification)
+        XCTAssertEqual(model.alert(in: model.session.workspace, excluding: 0..<1), .notification)
+        XCTAssertNil(model.alert(in: model.session.workspace, excluding: 1..<2))
+        let badge = try XCTUnwrap(badges().first)
+        XCTAssertEqual(badge.contentTintColor, .systemOrange)
+        XCTAssertNotNil(badge.image)
+        XCTAssertEqual(badge.toolTip, "Terminal notification")
+        XCTAssertEqual(strip.tabsMenu().items.last?.subtitle, badge.toolTip)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(editor.string, "draft")
+
+        model.selectPane(tab.focus)
+        XCTAssertTrue(badges().isEmpty)
+        model.settings.notifyCompletion = false
+        terminal.onNotification?()
+        XCTAssertEqual(badges().count, 1)
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                characters: "t", charactersIgnoringModifiers: "t",
+                                                isARepeat: false, keyCode: 17))
+        window.sendEvent(key)
+        XCTAssertTrue(badges().isEmpty)
+        model.selectIndex(0)
+        terminal.onCommandFinished?(1, 15_000_000_000)
+        XCTAssertNil(model.alert(in: tab))
+    }
+
+    @MainActor
     func testCompactTabsFollowSelectionAndEdits() async throws {
         var session = Session()
         let first = try XCTUnwrap(session.tab?.id)

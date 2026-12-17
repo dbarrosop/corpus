@@ -85,6 +85,9 @@ final class GhosttyRuntime {
                 guard let raw = action.action.pwd.pwd else { return false }
                 let path = String(cString: raw)
                 DispatchQueue.main.async { [weak terminal] in terminal?.onDirectory?(path) }
+            case GHOSTTY_ACTION_DESKTOP_NOTIFICATION, GHOSTTY_ACTION_RING_BELL:
+                // Mark the originating pane without copying message text out of Ghostty.
+                DispatchQueue.main.async { [weak terminal] in terminal?.onNotification?() }
             case GHOSTTY_ACTION_COMMAND_FINISHED:
                 let status = action.action.command_finished.exit_code
                 let duration = action.action.command_finished.duration

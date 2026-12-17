@@ -92,6 +92,11 @@ final class CompactTabStrip: NSView {
         let layout = CompactTabLayout(width: bounds.width, count: group.tabs.count, selected: index,
                                       center: center, editing: selected.isEditingAddress)
         more.isHidden = !layout.overflow
+        if layout.overflow {
+            let hiddenAlert = model.alert(in: group, excluding: layout.visible)
+            more.contentTintColor = hiddenAlert?.color
+            more.setAccessibilityLabel(hiddenAlert == nil ? "Show All Tabs" : "Show All Tabs, unread terminal activity")
+        }
         more.frame = NSRect(x: layout.controlsX, y: 0, width: 28, height: bounds.height)
         add.frame = more.frame.offsetBy(dx: layout.overflow ? 28 : 0, dy: 0)
         let visible = group.tabs[layout.visible]
@@ -161,8 +166,14 @@ final class CompactTabStrip: NSView {
         let workspace = model.session.workspace
         for tab in workspace.tabs {
             let item = menu.addItem(withTitle: model.title(for: tab), action: #selector(selectTab(_:)), keyEquivalent: "")
-            item.image = tab.isSplit || tab.isPinned ? nil : Favicons.shared.image(for: tab.current.content.pageURL)?.sized(16)
-            if item.image == nil { item.image = NSImage(systemSymbolName: tab.toolbarSymbol, accessibilityDescription: nil) }
+            if let alert = model.alert(in: tab) {
+                item.image = NSImage(systemSymbolName: alert.symbol, accessibilityDescription: alert.label)
+                item.subtitle = alert.label
+            } else if !tab.isSplit, !tab.isPinned, let site = Favicons.shared.image(for: tab.current.content.pageURL) {
+                item.image = site.sized(16)
+            } else {
+                item.image = NSImage(systemSymbolName: tab.toolbarSymbol, accessibilityDescription: nil)
+            }
             item.target = self
             item.representedObject = tab.id
             item.state = tab.id == workspace.selection ? .on : .off
@@ -187,6 +198,8 @@ private final class CompactTabView: NSView {
     private let progress: NSProgressIndicator?
     private let button = NSButton()
     private let close = NSButton()
+    private let badge = NSImageView()
+    private var alert: TerminalAlert?
     private(set) var id: UUID?
     private var press: NSPoint?
     private var dragging = false
@@ -208,6 +221,9 @@ private final class CompactTabView: NSView {
         super.init(frame: .zero)
         if let field { addSubview(field) }
         if let progress { addSubview(progress) }
+        badge.isHidden = true
+        badge.setAccessibilityElement(false)
+        addSubview(badge)
         for control in [button, close] {
             control.isBordered = false
             control.refusesFirstResponder = true
@@ -247,8 +263,16 @@ private final class CompactTabView: NSView {
         let icon = loading ? "stop.fill" : (browser != nil && hovered ? "arrow.clockwise" : tab.toolbarSymbol)
         let action = browser == nil ? nil : (loading ? "Stop Loading" : "Reload Page")
         let site = tab.isSplit || tab.isPinned ? nil : Favicons.shared.image(for: tab.current.content.pageURL)
+        let alert = model.alert(in: tab)
         guard id != tab.id || self.title != title || symbol != icon || pinned != tab.isPinned || site !== self.site ||
-                button.toolTip != (action ?? title) else { return }
+                self.alert != alert || button.toolTip != (action ?? title) else { return }
+        if self.alert != alert {
+            self.alert = alert
+            badge.isHidden = alert == nil
+            badge.image = alert.flatMap { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) }
+            badge.contentTintColor = alert?.color
+            badge.toolTip = alert?.label
+        }
         id = tab.id
         self.title = title
         pinned = tab.isPinned
@@ -257,7 +281,8 @@ private final class CompactTabView: NSView {
         button.image = favicon(for: tab, symbol: icon) ?? NSImage(systemSymbolName: icon, accessibilityDescription: nil)
         button.title = field == nil ? " " + title : ""
         button.toolTip = action ?? title
-        button.setAccessibilityLabel(action ?? ((pinned ? "Pinned tab: " : "Tab: ") + title))
+        let label = action ?? ((pinned ? "Pinned tab: " : "Tab: ") + title)
+        button.setAccessibilityLabel(label + (alert.map { ", " + $0.label } ?? ""))
         close.setAccessibilityLabel("Close " + title)
         needsLayout = true
     }
@@ -272,15 +297,17 @@ private final class CompactTabView: NSView {
         super.layout()
         close.isHidden = pinned || (field == nil && !hovered)
         close.frame = NSRect(x: bounds.maxX - 25, y: bounds.midY - 10, width: 20, height: 20)
+        let inset: CGFloat = close.isHidden ? 6 : 27
+        let badgeWidth: CGFloat = badge.isHidden ? 0 : 18
+        badge.frame = NSRect(x: bounds.maxX - inset - 16, y: bounds.midY - 7, width: 14, height: 14)
         if let field {
             button.frame = NSRect(x: 4, y: 0, width: 24, height: bounds.height)
             let height = field.intrinsicContentSize.height
             field.frame = NSRect(x: 28, y: floor((bounds.height - height) / 2),
-                                 width: max(0, bounds.width - 56), height: height)
+                                 width: max(0, bounds.width - 56 - badgeWidth), height: height)
             progress?.frame = NSRect(x: 12, y: 1, width: max(0, bounds.width - 24), height: 2)
         } else {
-            let inset: CGFloat = close.isHidden ? 6 : 27
-            button.frame = NSRect(x: 6, y: 0, width: max(0, bounds.width - 6 - inset), height: bounds.height)
+            button.frame = NSRect(x: 6, y: 0, width: max(0, bounds.width - 6 - inset - badgeWidth), height: bounds.height)
         }
     }
 

@@ -120,6 +120,7 @@ struct Sidebar: View {
                 HStack {
                     Text(group.name).fontWeight(active ? .bold : .semibold).lineLimit(1)
                     Spacer()
+                    if !group.expanded, let alert = model.alert(in: group) { AlertMark(alert: alert) }
                     Text("\(group.tabs.count)").foregroundStyle(Color.secondary).monospacedDigit()
                 }
                 .contentShape(Rectangle())
@@ -183,6 +184,7 @@ private struct TabRow: View {
 
     var body: some View {
         let active = model.session.selectedWorkspace == group.id && group.selection == tab.id
+        let alert = tab.showsPanes ? nil : model.alert(in: tab)
         HStack(spacing: 5) {
             if tab.isSplit {
                 Button { model.togglePanes(tab.id) } label: {
@@ -198,9 +200,7 @@ private struct TabRow: View {
                     PaneIcon(content: tab.current.content, split: tab.isSplit, active: active)
                     Text(title).fontWeight(tab.isSplit ? .medium : .regular).lineLimit(1)
                     Spacer(minLength: 0)
-                    if !tab.showsPanes, let exit = model.completion(in: tab) {
-                        CompletionMark(exit: exit)
-                    }
+                    if let alert { AlertMark(alert: alert) }
                     if model.isSleeping(tab) {
                         Image(systemName: "moon.zzz").foregroundStyle(.secondary).help("Hibernating")
                     }
@@ -214,7 +214,8 @@ private struct TabRow: View {
                 .contentShape(Rectangle())
             }
             .accessibilityLabel(title)
-            .accessibilityValue(tab.accessibilitySummary + (model.isSleeping(tab) ? ", hibernating" : ""))
+            .accessibilityValue(tab.accessibilitySummary + (model.isSleeping(tab) ? ", hibernating" : "")
+                                + (alert.map { ", " + $0.label } ?? ""))
             .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityAction(named: tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
             if !tab.isPinned && (hovering || (active && !tab.showsPanes)) {
@@ -265,13 +266,37 @@ private struct TabRow: View {
     }
 }
 
-private struct CompletionMark: View {
-    let exit: Int16
+extension TerminalAlert {
+    var symbol: String {
+        switch self {
+        case .notification: "bell.fill"
+        case .command(let exit): exit > 0 ? "exclamationmark.circle.fill" : "checkmark.circle.fill"
+        }
+    }
+
+    var color: NSColor {
+        switch self {
+        case .notification: .systemOrange
+        case .command(let exit): exit > 0 ? .systemOrange : .systemGreen
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .notification: "Terminal notification"
+        case .command(let exit): exit < 0 ? "Command finished" : "Command finished with status \(exit)"
+        }
+    }
+}
+
+private struct AlertMark: View {
+    let alert: TerminalAlert
 
     var body: some View {
-        Image(systemName: exit > 0 ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-            .foregroundStyle(exit > 0 ? Color.orange : .green)
-            .help(exit < 0 ? "Command finished" : "Command finished with status \(exit)")
+        Image(systemName: alert.symbol)
+            .foregroundStyle(Color(nsColor: alert.color))
+            .accessibilityLabel(alert.label)
+            .help(alert.label)
     }
 }
 
@@ -286,6 +311,7 @@ private struct SidebarPaneRow: View {
     var body: some View {
         let active = model.session.tab?.focus == pane.id
         let title = model.paneTitle(pane)
+        let alert = model.alert(for: pane)
         let item = LayoutItem.pane(tab: tab.id, id: pane.id)
         HStack(spacing: 4) {
             Button { model.selectPane(pane.id) } label: {
@@ -293,12 +319,13 @@ private struct SidebarPaneRow: View {
                     PaneIcon(content: pane.content, split: false, active: active)
                     Text(title).lineLimit(1)
                     Spacer(minLength: 0)
-                    if let exit = model.completion(for: pane) { CompletionMark(exit: exit) }
+                    if let alert { AlertMark(alert: alert) }
                 }
                 .frame(height: 26)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel((pane.content.isBrowser ? "Browser pane: " : "Terminal pane: ") + title)
+            .accessibilityValue(alert?.label ?? "")
             .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityAction(named: "Move Pane to New Tab") { model.detachPane(pane.id) }
             if hovering {

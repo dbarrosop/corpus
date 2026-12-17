@@ -18,7 +18,7 @@ final class WorkspaceWindow: NSWindow {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             shortcutPage = nil
             trackPane(contentView?.hitTest(event.locationInWindow), input: true)
-        } else if event.type == .keyDown, !(firstResponder is TerminalView),
+        } else if event.type == .keyDown,
                   !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v" {
             // WebKit can use a child view as first responder. Record input
             // without re-selecting the pane on every character.
@@ -129,6 +129,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.onPane = { [weak model] in model?.focus($0) }
         window.onInput = { [weak model] id in
             if case .browser(let browser) = model?.live[id] { browser.receivedInput = true }
+            else { model?.acknowledgeAlert(id) }
         }
         window.onCycle = { [weak model] in model?.cycle($0) }
         window.onPalette = { [weak self] in self?.showPalette() }
@@ -170,7 +171,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         if change == .layout, model.browser?.address == "", model.browser?.isPopup == false { navigation.focusAddress() }
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { navigation.update() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        if let terminal = model.terminal, window?.firstResponder === terminal, let id = model.session.tab?.focus {
+            model.acknowledgeAlert(id)
+        }
+        navigation.update()
+    }
     func windowDidResignKey(_ notification: Notification) { navigation.dismissSuggestions() }
     func windowWillStartLiveResize(_ notification: Notification) { navigation.dismissSuggestions() }
 

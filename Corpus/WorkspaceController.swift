@@ -2,6 +2,20 @@ import AppKit
 import Observation
 import WebKit
 
+enum TerminalAlert: Equatable {
+    case notification
+    case command(Int16)
+
+    // When several panes share one badge, prefer an explicit notification
+    // over a command result, and a failure over a successful completion.
+    fileprivate var priority: Int {
+        switch self {
+        case .notification: 2
+        case .command(let exit): exit > 0 ? 1 : 0
+        }
+    }
+}
+
 @MainActor @Observable
 final class WorkspaceController {
     enum Update { case layout, focus, status, sidebar }
@@ -12,13 +26,34 @@ final class WorkspaceController {
     private var titles: [UUID: String] = [:]
     private var tmuxTitles: [UUID: String] = [:]
     @ObservationIgnored private var tmuxTitleTask: Task<Void, Never>?
-    private var completed: [UUID: Int16] = [:]
+    private var terminalAlerts: [UUID: TerminalAlert] = [:]
 
-    func completion(in tab: Tab) -> Int16? {
-        tab.root.panes.compactMap { completed[$0.id] }.first
+    func alert(for pane: Pane) -> TerminalAlert? { terminalAlerts[pane.id] }
+
+    func alert(in tab: Tab) -> TerminalAlert? {
+        guard !terminalAlerts.isEmpty else { return nil }
+        return tab.root.panes.compactMap { terminalAlerts[$0.id] }.max { $0.priority < $1.priority }
     }
 
-    func completion(for pane: Pane) -> Int16? { completed[pane.id] }
+    func alert(in group: Workspace, excluding visible: Range<Int> = 0..<0) -> TerminalAlert? {
+        guard !terminalAlerts.isEmpty else { return nil }
+        return group.tabs.indices.compactMap { index in
+            visible.contains(index) ? nil : alert(in: group.tabs[index])
+        }.max { $0.priority < $1.priority }
+    }
+
+    private func mark(_ id: UUID, with alert: TerminalAlert) {
+        guard terminalAlerts[id] != alert, terminalAlerts[id] != .notification else { return }
+        terminalAlerts[id] = alert
+        onUpdate?(.status)
+        if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+    }
+
+    func acknowledgeAlert(_ id: UUID) {
+        guard terminalAlerts[id] != nil else { return }
+        terminalAlerts[id] = nil
+        onUpdate?(.status)
+    }
 
     var terminal: TerminalView? {
         if case .terminal(let terminal) = active { return terminal }
@@ -165,7 +200,7 @@ final class WorkspaceController {
     // existing native views, and terminals are never memory eviction targets.
     func showSelection() {
         zoomed = false
-        if let focus = session.tab?.focus { completed[focus] = nil }
+        if let focus = session.tab?.focus { terminalAlerts[focus] = nil }
         for pane in session.tab?.root.panes ?? [] {
             if live[pane.id] == nil { live[pane.id] = makeLive(pane) }
             if case .browser(let browser) = live[pane.id] { browser.lastVisible = .now }
@@ -249,10 +284,11 @@ final class WorkspaceController {
                 self?.session.update(id, content: .terminal(directory: directory))
             }
             terminal.onOpen = open
-            terminal.onCommandFinished = { [weak self] status, nanoseconds in
-                guard let self, self.settings.notifyCompletion, nanoseconds >= 10_000_000_000 else { return }
-                if self.session.tab?.focus != id { self.completed[id] = status }
-                if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+            terminal.onNotification = { [weak self] in self?.mark(id, with: .notification) }
+            terminal.onCommandFinished = { [weak self, weak terminal] status, nanoseconds in
+                guard let self, let terminal, self.settings.notifyCompletion, nanoseconds >= 10_000_000_000 else { return }
+                if terminal.window?.isKeyWindow == true, terminal.window?.firstResponder === terminal { return }
+                self.mark(id, with: .command(status))
             }
             terminal.onClose = { [weak self] alive in self?.closePane(id, confirm: alive) }
             return .terminal(terminal)
@@ -295,9 +331,11 @@ final class WorkspaceController {
     }
 
     func focus(_ id: UUID) {
-        guard let tab = session.tab, tab.focus != id, tab.root.panes.contains(where: { $0.id == id }) else { return }
+        guard let tab = session.tab else { return }
+        if tab.focus == id { acknowledgeAlert(id); return }
+        guard tab.root.panes.contains(where: { $0.id == id }) else { return }
         session.editTab { $0.focus = id }
-        completed[id] = nil
+        terminalAlerts[id] = nil
         focusExtensions()
         onUpdate?(.focus)
     }
@@ -387,7 +425,7 @@ final class WorkspaceController {
         guard let current = panes.firstIndex(where: { $0.id == tab.focus }) else { return }
         let id = panes[(current + delta + panes.count) % panes.count].id
         session.editTab { $0.focus = id }
-        completed[id] = nil
+        terminalAlerts[id] = nil
         onUpdate?(.layout)
     }
 
@@ -481,7 +519,7 @@ final class WorkspaceController {
         live.removeValue(forKey: id)?.close()
         titles[id] = nil
         tmuxTitles[id] = nil
-        completed[id] = nil
+        terminalAlerts[id] = nil
     }
 
     func confirmClose(_ ids: [UUID]? = nil) -> Bool {

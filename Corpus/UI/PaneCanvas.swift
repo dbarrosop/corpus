@@ -97,13 +97,15 @@ final class PaneCanvas: NSView {
     }
 }
 
-/// A pane is a rounded card floating on the window material. The focus
-/// ring is drawn by a sibling layer above the content so pages and
-/// terminals can't paint over it.
+/// A pane is a rounded card floating on the window material. Every pane
+/// has the same faint edge; the focused one gets a short accent pill on its
+/// top edge. Both are layers above the content so pages and terminals can't
+/// paint over them.
 final class PaneFrame: NSView {
     let id: UUID
     private let ring = CALayer()
-    var highlighted = false { didSet { if highlighted != oldValue { updateRing() } } }
+    private let marker = FocusMarker()
+    var highlighted = false { didSet { if highlighted != oldValue { updateMarker() } } }
 
     init(id: UUID, view: NSView) {
         self.id = id
@@ -117,30 +119,58 @@ final class PaneFrame: NSView {
         addSubview(view)
         ring.cornerRadius = 10
         ring.cornerCurve = .continuous
+        ring.borderWidth = 1
         ring.zPosition = 100
-        ring.actions = ["borderColor": NSNull(), "borderWidth": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        ring.actions = ["borderColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
         layer?.addSublayer(ring)
-        updateRing()
+        // Added after the content view, so it stays above pages and terminals.
+        marker.alphaValue = 0
+        addSubview(marker)
+        updateColors()
     }
     required init?(coder: NSCoder) { nil }
 
     override func layout() {
         super.layout()
         ring.frame = bounds
+        let width = min(56, max(24, bounds.width * 0.12))
+        marker.frame = NSRect(x: bounds.midX - width / 2, y: bounds.maxY - 4, width: width, height: 3)
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateRing()
+        updateColors()
     }
 
-    private func updateRing() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            ring.borderWidth = highlighted ? 2 : 1
-            ring.borderColor = (highlighted ? NSColor.controlAccentColor.withAlphaComponent(0.85)
-                                            : NSColor.labelColor.withAlphaComponent(0.1)).cgColor
+    private func updateMarker() {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.15
+            marker.animator().alphaValue = highlighted ? 1 : 0
         }
     }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            ring.borderColor = NSColor.labelColor.withAlphaComponent(0.1).cgColor
+        }
+        updateMarker()
+    }
+}
+
+/// The focused pane's accent pill.
+private final class FocusMarker: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { nil }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.cornerRadius = bounds.height / 2
+        layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Shown when the workspace has no tabs.

@@ -45,6 +45,22 @@ final class GhosttyRuntime {
         return Unmanaged<TerminalView>.fromOpaque(data).takeUnretainedValue()
     }
 
+    // Ghostty already decoded OSC 52. The representations are borrowed,
+    // binary-safe buffers: copy only plain UTF-8 before leaving the callback.
+    nonisolated static func clipboardText(_ location: ghostty_clipboard_e,
+                                          _ contents: UnsafePointer<ghostty_clipboard_content_s>?,
+                                          _ count: Int) -> String? {
+        guard location == GHOSTTY_CLIPBOARD_STANDARD, let contents, count > 0 else { return nil }
+        for item in UnsafeBufferPointer(start: contents, count: count) {
+            guard let mime = item.mime, String(cString: mime) == "text/plain",
+                  let data = item.data, item.len > 0 else { continue }
+            let bytes = UnsafeRawBufferPointer(start: data, count: item.len)
+            guard !bytes.contains(0) else { return nil }
+            return String(bytes: bytes, encoding: .utf8)
+        }
+        return nil
+    }
+
     private nonisolated static func callbacks() -> ghostty_runtime_config_s {
         var runtime = ghostty_runtime_config_s()
         runtime.wakeup_cb = { _ in
@@ -86,10 +102,16 @@ final class GhosttyRuntime {
             }
             return true
         }
-        // Clipboard access is limited to explicit AppKit Copy/Paste gestures.
-        // Background OSC 52 and Kitty clipboard requests are not authorized.
+        // Paste remains an explicit AppKit gesture. Programs (including
+        // remote ones) can copy text out, but never read the pasteboard.
         runtime.read_clipboard_cb = { _, _, _, _, _, _ in GHOSTTY_CLIPBOARD_READ_UNSUPPORTED }
-        runtime.write_clipboard_cb = { _, _, _, _, _ in }
+        runtime.write_clipboard_cb = { data, location, contents, count, confirm in
+            guard let terminal = GhosttyRuntime.view(data),
+                  let text = GhosttyRuntime.clipboardText(location, contents, count) else { return }
+            DispatchQueue.main.async { [weak terminal] in
+                terminal?.writeClipboard(text, confirm: confirm)
+            }
+        }
         runtime.confirm_read_clipboard_cb = { data, _, state, _ in
             guard let terminal = GhosttyRuntime.view(data) else { return }
             let request = UInt(bitPattern: state)

@@ -18,6 +18,27 @@ final class NativeTests: XCTestCase {
         XCTAssertEqual(text as? String, "Live document")
     }
 
+    func testTerminalClipboardRequiresLengthDelimitedPlainText() {
+        func decode(_ bytes: [UInt8], length: Int, mime: String = "text/plain",
+                    location: ghostty_clipboard_e = GHOSTTY_CLIPBOARD_STANDARD) -> String? {
+            mime.withCString { type in
+                bytes.withUnsafeBytes { buffer in
+                    var item = ghostty_clipboard_content_s(mime: type,
+                        data: buffer.baseAddress?.assumingMemoryBound(to: CChar.self), len: length)
+                    return GhosttyRuntime.clipboardText(location, &item, 1)
+                }
+            }
+        }
+
+        // Ghostty's data is not a C string. Bytes past len are not part of the copy.
+        XCTAssertEqual(decode(Array("é!extra".utf8), length: 3), "é!")
+        XCTAssertNil(decode([0xff], length: 1))
+        XCTAssertNil(decode([65, 0, 66], length: 3))
+        XCTAssertNil(decode([65], length: 1, mime: "text/html"))
+        XCTAssertNil(decode([65], length: 1, location: GHOSTTY_CLIPBOARD_SELECTION))
+        XCTAssertNil(GhosttyRuntime.clipboardText(GHOSTTY_CLIPBOARD_STANDARD, nil, 0))
+    }
+
     @MainActor
     func testRealTerminal() async throws {
         let terminal = TerminalView(directory: NSHomeDirectory())

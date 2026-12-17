@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Corpus
 
@@ -50,11 +51,15 @@ final class TmuxTests: XCTestCase {
         model.shutdown()
     }
 
-    @MainActor
-    func testRestoreCurrentSessionAfterSwitchAndRelaunch() async throws {
-        guard let installed = Tmux.installed else { throw XCTSkip("Requires tmux") }
-        // Never consult or modify the user's server, configuration or sessions.
-        let tmux = Tmux(executable: installed.executable, socketName: "corpus-test-" + UUID().uuidString)
+    // Never consult or modify the user's server, configuration or sessions.
+    private struct TestServer {
+        let tmux: Tmux
+
+        init() throws {
+            guard let installed = Tmux.installed else { throw XCTSkip("Requires tmux") }
+            tmux = Tmux(executable: installed.executable, socketName: "corpus-test-" + UUID().uuidString)
+        }
+
         @discardableResult
         func run(_ arguments: String...) throws -> String {
             let process = Process()
@@ -73,6 +78,62 @@ final class TmuxTests: XCTestCase {
                                  "-s", name, "/bin/cat")
             return try XCTUnwrap(Tmux.parseClients(output)["/dev/test"])
         }
+    }
+
+    // A hosted test isn't necessarily the foreground macOS app. Simulate
+    // window activation without taking keyboard focus from the developer.
+    private final class ClipboardWindow: NSWindow {
+        var active = true
+        override var isKeyWindow: Bool { active }
+    }
+
+    @MainActor
+    func testSetBufferWritesFocusedTerminalClipboard() async throws {
+        let server = try TestServer()
+        let session = try server.start("clipboard")
+        defer { _ = try? server.run("kill-server") }
+        try server.run("set", "-s", "set-clipboard", "on")
+        try server.run("set", "-as", "terminal-features", ",xterm-ghostty:clipboard")
+
+        let terminal = TerminalView(directory: "/tmp", reattach: session, tmux: server.tmux)
+        let board = NSPasteboard.withUniqueName()
+        terminal.pasteboard = board
+        let window = ClipboardWindow(contentRect: terminal.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = terminal
+        window.makeFirstResponder(terminal)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            terminal.close()
+            board.releaseGlobally()
+        }
+        for _ in 0..<100 {
+            if let tty = terminal.ttyName, server.tmux.clients()[tty] == session { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let tty = try XCTUnwrap(terminal.ttyName)
+        XCTAssertEqual(server.tmux.clients()[tty], session)
+        XCTAssertTrue(window.firstResponder === terminal)
+        let message = "https://example.test/clipboard\nCorpus ✓"
+        try server.run("set-buffer", "-w", "-t", tty, "--", message)
+        for _ in 0..<100 where board.string(forType: .string) != message {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(board.string(forType: .string), message)
+
+        window.active = false
+        terminal.writeClipboard("inactive", confirm: false)
+        XCTAssertEqual(board.string(forType: .string), message)
+        window.active = true
+        window.makeFirstResponder(nil)
+        terminal.writeClipboard("unfocused", confirm: false)
+        XCTAssertEqual(board.string(forType: .string), message)
+    }
+
+    @MainActor
+    func testRestoreCurrentSessionAfterSwitchAndRelaunch() async throws {
+        let server = try TestServer()
+        let tmux = server.tmux
         func waitForTTY(_ model: WorkspaceController) async throws -> String {
             for _ in 0..<100 where model.terminal?.ttyName == nil {
                 try await Task.sleep(for: .milliseconds(20))
@@ -92,9 +153,9 @@ final class TmuxTests: XCTestCase {
         let store = try SessionStore(file: file)
         let settings = AppSettings()
         settings.restoreTmux = true
-        defer { _ = try? run("kill-server") }
-        let original = try start("first session")
-        let switched = try start("second session")
+        defer { _ = try? server.run("kill-server") }
+        let original = try server.start("first session")
+        let switched = try server.start("second session")
         var state = Session()
         let tab = Tab(.terminal(directory: "/tmp"))
         state.workspace.insert(tab)
@@ -105,7 +166,7 @@ final class TmuxTests: XCTestCase {
             model.showSelection()
             let tty = try await waitForTTY(model)
             try await waitForClients([tty: original])
-            try run("switch-client", "-c", tty, "-t", "$\(switched.id)")
+            try server.run("switch-client", "-c", tty, "-t", "$\(switched.id)")
             model.checkpoint()
             for _ in 0..<100 {
                 if try store.load().tmuxSessions?[tab.focus.uuidString] == switched { break }
@@ -117,7 +178,7 @@ final class TmuxTests: XCTestCase {
 
         var saved = try store.load()
         XCTAssertEqual(saved.tmuxSessions, [tab.focus.uuidString: switched])
-        try run("rename-session", "-t", "$\(switched.id)", "renamed 'session'")
+        try server.run("rename-session", "-t", "$\(switched.id)", "renamed 'session'")
         saved.startBlank()
         let dormant = WorkspaceController(session: saved, store: store, settings: settings, tmux: tmux)
         dormant.shutdown()
@@ -127,7 +188,7 @@ final class TmuxTests: XCTestCase {
             restored.selectPane(tab.focus)
             let newTTY = try await waitForTTY(restored)
             try await waitForClients([newTTY: switched])
-            try run("detach-client", "-t", newTTY)
+            try server.run("detach-client", "-t", newTTY)
         }
         XCTAssertNil(try store.load().tmuxSessions)
     }

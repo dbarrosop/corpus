@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 final class TerminalView: NSView {
     private(set) var surface: ghostty_surface_t?
+    var pasteboard: NSPasteboard = .general
     var onTitle: ((String) -> Void)?
     var onDirectory: ((String) -> Void)?
     var onOpen: ((URL) -> Void)?
@@ -227,14 +228,36 @@ final class TerminalView: NSView {
         return String(decoding: UnsafeRawBufferPointer(start: bytes, count: Int(buffer.text_len)), as: UTF8.self)
     }
 
+    private func copyText(_ text: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
     @objc func copy(_ sender: Any?) {
         guard let text = text(selectionOnly: true) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        copyText(text)
+    }
+
+    // Only the focused terminal may replace the user's clipboard. Ghostty
+    // drops denied OSC 52 writes and passes confirm for clipboard-write=ask.
+    func writeClipboard(_ text: String, confirm: Bool) {
+        guard surface != nil, let window, window.isKeyWindow, window.firstResponder === self,
+              !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil else { return }
+        guard confirm else { return copyText(text) }
+        let alert = NSAlert()
+        alert.messageText = "Allow this terminal to replace the clipboard?"
+        alert.informativeText = "A program in this pane wants to copy text:\n\n" + String(text.prefix(256))
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Copy")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertSecondButtonReturn, let self, self.surface != nil,
+                  self.window === window, window.firstResponder === self else { return }
+            self.copyText(text)
+        }
     }
 
     @objc func paste(_ sender: Any?) {
-        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
         if text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
             let alert = NSAlert()
             alert.messageText = "Paste control characters or multiple lines?"

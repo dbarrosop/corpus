@@ -6,12 +6,13 @@ import WebKit
 final class BrowserContext {
     let store: WKWebsiteDataStore
     let downloads = Downloads()
+    let extensions: (any BrowserExtensions)?
     private(set) var profile: BrowserProfile
     private let content = WKUserContentController()
     private var installed: WKContentRuleList?
     private var initialRules: Task<WKContentRuleList, Error>?
 
-    init(_ profile: BrowserProfile) {
+    init(_ profile: BrowserProfile, extensionDefaults: UserDefaults? = nil) {
         self.profile = profile
         if profile.isPrivate {
             store = .nonPersistent()
@@ -20,10 +21,16 @@ final class BrowserContext {
         } else {
             store = WKWebsiteDataStore(forIdentifier: profile.id)
         }
+        if #available(macOS 15.4, *), !profile.isPrivate, let extensionDefaults {
+            extensions = ExtensionHost(profile: profile.id, store: store, defaults: extensionDefaults)
+        } else {
+            extensions = nil
+        }
     }
 
     // Gate the first navigation, including restored tabs, on rule installation.
     func prepare() async throws {
+        await extensions?.prepare()
         guard profile.blocking, installed == nil else { return }
         let requested = profile
         let request = initialRules ?? Task { try await ContentBlocking.compile(requested) }
@@ -49,6 +56,7 @@ final class BrowserContext {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.userContentController = content
+        extensions?.configure(config)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.preferences.inactiveSchedulingPolicy = .throttle
         return config

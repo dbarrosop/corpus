@@ -40,6 +40,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.isInspectable = false
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        context.extensions?.opened(webView)
         webView.allowsBackForwardNavigationGestures = true
         webView.underPageBackgroundColor = .textBackgroundColor
 
@@ -78,8 +79,10 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
                 guard let self, !self.changePending else { return }
                 self.changePending = true
                 DispatchQueue.main.async { [weak self] in
-                    self?.changePending = false
-                    self?.onChange?()
+                    guard let self else { return }
+                    self.changePending = false
+                    self.context.extensions?.changed(self.webView)
+                    self.onChange?()
                 }
             }
         })
@@ -107,6 +110,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func close() {
+        context.extensions?.closed(webView)
         observations.removeAll()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil

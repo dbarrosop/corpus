@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else if settings.blankOnLaunch {
                 session.startBlank()
             }
-            model = WorkspaceController(session: session, store: store, settings: settings)
+            model = WorkspaceController(session: session, store: store, settings: settings, extensionDefaults: .standard)
             try model.library.load()
         } catch {
             let alert = NSAlert(error: error)
@@ -62,7 +62,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { GhosttyRuntime.shared.setActive(true) }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        GhosttyRuntime.shared.setActive(true)
+        main?.model.refreshExtensions()
+    }
     func applicationDidResignActive(_ notification: Notification) {
         GhosttyRuntime.shared.setActive(false)
         main?.model.checkpoint()

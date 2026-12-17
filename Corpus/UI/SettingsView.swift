@@ -1,13 +1,20 @@
 import AppKit
 import SwiftUI
 
+@MainActor @Observable
+final class SettingsNavigation {
+    enum Page { case general, performance, profiles, extensions }
+    var page: Page = .general
+}
+
 struct SettingsView: View {
     let model: WorkspaceController
+    @Bindable var navigation: SettingsNavigation
 
     var body: some View {
         @Bindable var settings = model.settings
-        TabView {
-            SwiftUI.Tab("General", systemImage: "gearshape") {
+        TabView(selection: $navigation.page) {
+            SwiftUI.Tab("General", systemImage: "gearshape", value: .general) {
                 Form {
                     Section("Workspace") {
                         Picker("Appearance", selection: $settings.appearance) {
@@ -30,7 +37,7 @@ struct SettingsView: View {
                 }
                 .formStyle(.grouped)
             }
-            SwiftUI.Tab("Performance", systemImage: "gauge.with.dots.needle.67percent") {
+            SwiftUI.Tab("Performance", systemImage: "gauge.with.dots.needle.67percent", value: .performance) {
                 Form {
                     Section("Inactive browser tabs") {
                         Picker("Keep live in background", selection: $settings.backgroundLimit) {
@@ -48,8 +55,21 @@ struct SettingsView: View {
                 }
                 .formStyle(.grouped)
             }
-            SwiftUI.Tab("Profiles", systemImage: "person.crop.circle") {
+            SwiftUI.Tab("Profiles", systemImage: "person.crop.circle", value: .profiles) {
                 ProfileSettings(model: model, profile: model.profile).id(model.profile.id)
+            }
+            SwiftUI.Tab("Extensions", systemImage: "puzzlepiece.extension", value: .extensions) {
+                if #available(macOS 15.4, *) {
+                    if model.profile.isPrivate {
+                        Text("Extensions are off in private browsing. Switch to a regular profile to manage extensions.")
+                    } else if let host = model.context(for: model.profile).extensions as? ExtensionHost {
+                        ExtensionSettings(host: host, profile: model.profile).id(model.profile.id)
+                    } else {
+                        Text("Extensions are unavailable in this session.")
+                    }
+                } else {
+                    Text("Web extensions require macOS 15.4 or later.")
+                }
             }
         }
         .padding(12)
@@ -64,7 +84,7 @@ extension WorkspaceWindowController {
             return
         }
         let panel = makePanel(title: "Settings", size: NSSize(width: 580, height: 535))
-        let host = NSHostingView(rootView: SettingsView(model: model))
+        let host = NSHostingView(rootView: SettingsView(model: model, navigation: settingsNavigation))
         host.sizingOptions = [.minSize]
         panel.contentView = host
         settingsPanel = panel

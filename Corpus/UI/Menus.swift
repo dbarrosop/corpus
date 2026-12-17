@@ -57,6 +57,11 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(browser, "Profiles and Website Settings…", "", #selector(showProfiles))
         command(browser, "Private Browsing", "n", #selector(showPrivate), [.command, .shift])
 
+        if #available(macOS 15.4, *) {
+            let extensions = submenu("Extensions")
+            extensions.delegate = self
+        }
+
         let develop = submenu("Develop")
         command(develop, "Developer Tools…", "j", #selector(showDeveloperTools), [.command, .shift])
         command(develop, "Reload from Origin", "r", #selector(reloadOrigin), [.command, .option])

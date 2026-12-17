@@ -52,6 +52,7 @@ final class WorkspaceWindow: NSWindow {
 final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     let model: WorkspaceController
     let workspace: WorkspaceView
+    let settingsNavigation = SettingsNavigation()
     var settingsPanel: NSPanel?
     var libraryPanel: NSPanel?
     var sourcePanel: NSPanel?

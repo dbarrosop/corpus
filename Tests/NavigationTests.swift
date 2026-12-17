@@ -128,6 +128,17 @@ final class NavigationTests: XCTestCase {
         model.library.add(first, kind: .history, in: model.profile)
         model.library.add(second, kind: .history, in: model.profile)
         let browser = try XCTUnwrap(model.browser)
+        // Finishing a WebKit navigation doesn't mean AppKit has finished
+        // laying out the toolbar or installed its shared field editor.
+        func focusEditor() async throws -> NSTextView {
+            window.layoutIfNeeded()
+            controller.focusAddress()
+            for _ in 0..<50 {
+                if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor { return editor }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return try XCTUnwrap(window.firstResponder as? NSTextView)
+        }
         var editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         func typePrefix() {
             editor.insertText("127.0", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
@@ -159,8 +170,7 @@ final class NavigationTests: XCTestCase {
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await waitFor(browser.webView, path: "/first")
         XCTAssertNil(panel())
-        controller.focusAddress()
-        editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor = try await focusEditor()
         typePrefix()
         XCTAssertEqual(editor.string, "127.0")
         let current = try XCTUnwrap(panel())
@@ -171,8 +181,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertNil(panel())
 
         // Return with no explicit choice must keep the typed address.
-        controller.focusAddress()
-        editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor = try await focusEditor()
         let typed = "127.0.0.1:\(port)/fir"
         editor.insertText(typed, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         XCTAssertEqual(panel()?.completion, first)
@@ -180,8 +189,7 @@ final class NavigationTests: XCTestCase {
         try await waitFor(browser.webView, path: "/fir")
         XCTAssertNil(panel())
 
-        controller.focusAddress()
-        editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor = try await focusEditor()
         typePrefix()
         XCTAssertNotNil(panel())
         model.activateProfile(.ephemeral)
@@ -322,6 +330,102 @@ final class NavigationTests: XCTestCase {
         XCTAssertFalse(absent)
         XCTAssertThrowsError(try ContentBlocking.domains("bad.example/path"))
         XCTAssertEqual(try ContentBlocking.domains("Example.org\nexample.org"), ["example.org"])
+    }
+
+    @MainActor
+    func testExtensionInjectionIsolationUpdateAndRevocation() async throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WKWebExtension needs macOS 15.4") }
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = URL.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let manifest = """
+        {"manifest_version":3,"name":"Corpus fixture","version":"1.0","description":"Injection test",
+         "permissions":["storage"], "optional_permissions":["cookies"],
+         "optional_host_permissions":["https://example.org/*"],
+         "content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["hello.js"],"run_at":"document_end"}]}
+        """
+        try Data(manifest.utf8).write(to: root.appendingPathComponent("manifest.json"))
+        try Data("document.documentElement.dataset.corpus='injected'".utf8).write(to: root.appendingPathComponent("hello.js"))
+        let bundle = try await WKWebExtension(resourceBaseURL: root)
+        let install = ExtensionInstallation(url: root, identifier: "local.test", team: "A", codeHash: Data([1]), build: "1")
+        let fixture = try ExtensionPackage(installation: install, bundle: bundle)
+        XCTAssertEqual(fixture.access.sites, ["http://127.0.0.1/*"])
+        XCTAssertEqual(fixture.access.permissions, ["storage"])
+        let profile = BrowserProfile(id: UUID(), name: "Test")
+        let approvals = ExtensionApprovals(profile: profile.id, defaults: defaults)
+        let approval = fixture.approval(previous: nil)
+        approvals.save(approval)
+        let context = BrowserContext(profile, extensionDefaults: defaults)
+        let host = try XCTUnwrap(context.extensions as? ExtensionHost)
+        let browser = BrowserSession(url: nil, context: context)
+        let other = BrowserSession(url: nil, context: BrowserContext(.ephemeral, extensionDefaults: defaults))
+        defer {
+            browser.close()
+            other.close()
+            host.shutdown()
+        }
+        host.focus(browser.webView)
+        XCTAssertTrue(host.window.active?.view === browser.webView)
+        XCTAssertTrue(browser.webView.configuration.webExtensionController === host.controller)
+        XCTAssertNil(other.webView.configuration.webExtensionController)
+        XCTAssertTrue(host.controller.configuration.defaultWebsiteDataStore === context.store)
+        host.reconcile([fixture], issues: [])
+        let loaded = try XCTUnwrap(host.loaded[fixture.id], host.issues.joined())
+        XCTAssertFalse(loaded.hasAccessToPrivateData)
+        XCTAssertTrue(loaded.hasPermission(.storage))
+        XCTAssertFalse(loaded.hasPermission(.cookies))
+        XCTAssertEqual(loaded.uniqueIdentifier, approval.origin.uuidString)
+        let delegate: any WKWebExtensionControllerDelegate = host
+        XCTAssertTrue(delegate.responds(to: #selector(WKWebExtensionControllerDelegate.webExtensionController(_:sendMessage:toApplicationWithIdentifier:for:replyHandler:))))
+        XCTAssertTrue(delegate.responds(to: #selector(WKWebExtensionControllerDelegate.webExtensionController(_:connectUsing:for:completionHandler:))))
+
+        func visit(_ browser: BrowserSession, path: String) async throws -> Bool {
+            browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)")))
+            try await waitFor(browser.webView, path: path)
+            let value = try await browser.webView.evaluateJavaScript("document.documentElement.dataset.corpus === 'injected'")
+            return try XCTUnwrap(value as? Bool)
+        }
+        let first = try await visit(browser, path: "/permitted")
+        XCTAssertTrue(first)
+        let isolated = try await visit(other, path: "/private")
+        XCTAssertFalse(isolated)
+        let next = ExtensionInstallation(url: root, identifier: fixture.id, team: "A", codeHash: Data([2]), build: "2")
+        let update = try ExtensionPackage(installation: next, bundle: bundle)
+        host.reconcile([update], issues: [])
+        let replacement = try XCTUnwrap(host.loaded[fixture.id])
+        XCTAssertTrue(replacement.isLoaded)
+        XCTAssertFalse(loaded.isLoaded)
+        XCTAssertEqual(replacement.uniqueIdentifier, loaded.uniqueIdentifier)
+        let expanded = manifest.replacingOccurrences(of: "\"permissions\":[\"storage\"]",
+                                                     with: "\"permissions\":[\"storage\",\"tabs\"]")
+        try Data(expanded.utf8).write(to: root.appendingPathComponent("manifest.json"))
+        let expandedBundle = try await WKWebExtension(resourceBaseURL: root)
+        let expandedInstall = ExtensionInstallation(url: root, identifier: fixture.id, team: "A", codeHash: Data([3]), build: "3")
+        host.reconcile([try ExtensionPackage(installation: expandedInstall, bundle: expandedBundle)], issues: [])
+        XCTAssertTrue(host.reviewNeeded.contains(fixture.id))
+        XCTAssertFalse(replacement.isLoaded)
+        XCTAssertNil(host.loaded[fixture.id])
+        let changed = ExtensionInstallation(url: root, identifier: fixture.id, team: "B", codeHash: Data([4]), build: "3")
+        host.reconcile([try ExtensionPackage(installation: changed, bundle: bundle)], issues: [])
+        XCTAssertTrue(host.reviewNeeded.contains(fixture.id))
+        XCTAssertFalse(loaded.isLoaded)
+        let paused = try await visit(browser, path: "/paused")
+        XCTAssertFalse(paused)
+        host.reconcile([update], issues: [])
+        XCTAssertEqual(host.loaded[fixture.id]?.uniqueIdentifier, approval.origin.uuidString)
+        try host.disable(fixture.id)
+        host.reconcile([update], issues: [])
+        XCTAssertTrue(host.loaded.isEmpty)
+        let disabled = try await visit(browser, path: "/disabled")
+        XCTAssertFalse(disabled)
+        XCTAssertFalse(ExtensionApprovals(profile: profile.id, defaults: defaults).hasEnabled)
     }
 
     @MainActor

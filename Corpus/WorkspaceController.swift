@@ -28,6 +28,7 @@ final class WorkspaceController {
     }
     @ObservationIgnored private(set) var live: [UUID: LivePane] = [:]
     let settings: AppSettings
+    private let extensionDefaults: UserDefaults?
     let library: BrowserLibrary
     @ObservationIgnored private var contexts: [UUID: BrowserContext] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -43,7 +44,9 @@ final class WorkspaceController {
     @ObservationIgnored var onNavigation: (() -> Void)?
     @ObservationIgnored var onSaveError: ((Error) -> Void)?
 
-    init(session: Session, store: SessionStore? = nil, settings: AppSettings = AppSettings()) {
+    init(session: Session, store: SessionStore? = nil, settings: AppSettings = AppSettings(),
+         extensionDefaults: UserDefaults? = nil) {
+        self.extensionDefaults = extensionDefaults
         self.settings = settings
         self.session = session
         self.store = store
@@ -63,9 +66,20 @@ final class WorkspaceController {
 
     func context(for profile: BrowserProfile) -> BrowserContext {
         if let context = contexts[profile.id] { return context }
-        let context = BrowserContext(profile)
+        let context = BrowserContext(profile, extensionDefaults: extensionDefaults)
         contexts[profile.id] = context
         return context
+    }
+
+    func refreshExtensions() {
+        for context in contexts.values { context.extensions?.refreshIfEnabled() }
+    }
+
+    private func focusExtensions() {
+        let view = browser?.webView
+        for context in contexts.values {
+            context.extensions?.focus(context.profile.id == profile.id ? view : nil)
+        }
     }
 
     func updateProfile(_ value: BrowserProfile) async throws {
@@ -120,6 +134,7 @@ final class WorkspaceController {
             if live[pane.id] == nil { live[pane.id] = makeLive(pane) }
             if case .browser(let browser) = live[pane.id] { browser.lastVisible = .now }
         }
+        focusExtensions()
         onUpdate?(.layout)
         scheduleHibernation()
     }
@@ -235,6 +250,7 @@ final class WorkspaceController {
         guard let tab = session.tab, tab.focus != id, tab.root.panes.contains(where: { $0.id == id }) else { return }
         session.editTab { $0.focus = id }
         completed[id] = nil
+        focusExtensions()
         onUpdate?(.focus)
     }
 
@@ -470,6 +486,7 @@ final class WorkspaceController {
         for context in contexts.values { context.downloads.cancelAll() }
         do { try store?.flush(session) } catch { onSaveError?(error) }
         for id in Array(live.keys) { release(id) }
+        for context in contexts.values { context.extensions?.shutdown() }
     }
 }
 

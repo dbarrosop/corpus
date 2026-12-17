@@ -15,6 +15,15 @@ final class CompactNavigationTests: XCTestCase {
                     XCTAssertLessThanOrEqual(layout.siblingWidth, 152)
                     XCTAssertGreaterThanOrEqual(layout.startX, 0)
                     XCTAssertLessThanOrEqual(layout.controlsX + (layout.overflow ? 56 : 28), width)
+
+                    let editing = CompactTabLayout(width: width, count: count, selected: selection, editing: true)
+                    XCTAssertTrue(editing.visible.contains(selection))
+                    XCTAssertEqual(editing.overflow, editing.visible.count != count)
+                    XCTAssertGreaterThanOrEqual(editing.activeWidth, min(400, width - 56))
+                    XCTAssertGreaterThanOrEqual(editing.activeWidth, layout.activeWidth)
+                    XCTAssertLessThanOrEqual(editing.activeWidth, 600)
+                    XCTAssertGreaterThanOrEqual(editing.startX, 0)
+                    XCTAssertLessThanOrEqual(editing.controlsX + (editing.overflow ? 56 : 28), width)
                 }
             }
         }
@@ -75,6 +84,69 @@ final class CompactNavigationTests: XCTestCase {
         XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
         XCTAssertEqual(model.session.workspace.name, "Personal")
         XCTAssertFalse(model.session.sidebarHidden)
+    }
+
+    @MainActor
+    func testAddressExpandsOnFocusAndShrinksWhenEditingEnds() throws {
+        var state = Session()
+        for _ in 0..<12 { state.workspace.insert(Tab(.browser(nil))) }
+        let model = WorkspaceController(session: state)
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let strip = try XCTUnwrap(window.toolbar?.items.compactMap { $0.view as? CompactTabStrip }.first)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+        window.layoutIfNeeded()
+        strip.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let field = try XCTUnwrap(editor.delegate as? NSTextField)
+        let tab = try XCTUnwrap(field.superview)
+        let expanded = field.bounds.width
+        XCTAssertGreaterThan(expanded, 320)
+        XCTAssertGreaterThan(editor.visibleRect.width, 310)
+        XCTAssertEqual(strip.tabsMenu().items.count, 13)
+
+        // Leaving without typing doesn't necessarily send a text change.
+        window.makeFirstResponder(model.browser?.webView)
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertNil(field.currentEditor())
+        XCTAssertLessThanOrEqual(tab.bounds.width, 208)
+        let compact = field.bounds.width
+        controller.focusAddress()
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertEqual(field.bounds.width, expanded)
+        let focused = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        let query = "how to set a custom tmux title over SSH"
+        focused.insertText(query, replacementRange: NSRange(location: NSNotFound, length: 0))
+        let originalSize = window.contentRect(forFrameRect: window.frame).size
+        window.setContentSize(NSSize(width: 720, height: 480))
+        window.layoutIfNeeded()
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(tab.frame.maxX, strip.bounds.maxX)
+        XCTAssertTrue(window.firstResponder === focused)
+        XCTAssertEqual(focused.string, query)
+        window.setContentSize(originalSize)
+        window.layoutIfNeeded()
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertEqual(field.bounds.width, expanded)
+        XCTAssertEqual(focused.string, query)
+        focused.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertEqual(field.bounds.width, compact)
+        XCTAssertEqual(field.stringValue, "")
+
+        let point = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let click = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { tab.mouseDown(with: click) } else { tab.mouseUp(with: click) }
+        }
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(field.currentEditor())
+        XCTAssertEqual(field.bounds.width, expanded)
+        XCTAssertEqual(model.live.count, 1)
     }
 
     @MainActor

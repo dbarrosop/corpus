@@ -11,9 +11,11 @@ struct CompactTabLayout {
     let startX: CGFloat
     let controlsX: CGFloat
 
-    init(width: CGFloat, count: Int, selected: Int, center: CGFloat? = nil) {
+    init(width: CGFloat, count: Int, selected: Int, center: CGFloat? = nil, editing: Bool = false) {
+        // While typing, give the editor priority over extra siblings. Hidden
+        // tabs remain available through the normal overflow menu.
         let minimum: CGFloat = 88
-        let reserved: CGFloat = 164
+        let reserved: CGFloat = editing ? 400 : 164
         let available = max(0, width - 28) // New Tab
         overflow = count > 1 && available < reserved + CGFloat(count - 1) * minimum
         let space = max(0, available - (overflow ? 28 : 0))
@@ -22,12 +24,16 @@ struct CompactTabLayout {
         let start = min(max(0, selected - length / 2), count - length)
         visible = start..<(start + length)
 
-        // Cap both kinds of tab. Leave spare room around the group instead
-        // of stretching the address to fill a wide window.
-        activeWidth = count == 0 ? 0 : min(208, space - CGFloat(siblings) * minimum)
-        siblingWidth = siblings == 0 ? 0 : min(152, floor((space - activeWidth) / CGFloat(siblings)))
+        // Prefer a centred group while editing. Only shift it off centre
+        // when there isn't room for the editor and its visible neighbours.
+        let midpoint = center ?? width / 2
+        let balanced = 2 * min(midpoint, space - midpoint)
+        let required = reserved + CGFloat(siblings) * minimum
+        let budget = editing ? min(space, max(required, balanced)) : space
+        activeWidth = count == 0 ? 0 : min(editing ? 600 : 208, budget - CGFloat(siblings) * minimum)
+        siblingWidth = siblings == 0 ? 0 : min(152, floor((budget - activeWidth) / CGFloat(siblings)))
         let tabsWidth = activeWidth + CGFloat(siblings) * siblingWidth
-        let ideal = (center ?? width / 2) - (count == 0 ? 14 : tabsWidth / 2)
+        let ideal = midpoint - (count == 0 ? 14 : tabsWidth / 2)
         startX = max(0, min(floor(ideal), space - tabsWidth))
         controlsX = startX + tabsWidth
     }
@@ -83,7 +89,8 @@ final class CompactTabStrip: NSView {
         let index = group.selectedIndex ?? 0
         // The workspace picker and extension buttons needn't have equal widths.
         let center = window.map { convert(NSPoint(x: $0.frame.width / 2, y: 0), from: nil).x }
-        let layout = CompactTabLayout(width: bounds.width, count: group.tabs.count, selected: index, center: center)
+        let layout = CompactTabLayout(width: bounds.width, count: group.tabs.count, selected: index,
+                                      center: center, editing: selected.isEditingAddress)
         more.isHidden = !layout.overflow
         more.frame = NSRect(x: layout.controlsX, y: 0, width: 28, height: bounds.height)
         add.frame = more.frame.offsetBy(dx: layout.overflow ? 28 : 0, dy: 0)
@@ -110,6 +117,11 @@ final class CompactTabStrip: NSView {
             item.update(tab)
             offset += width
         }
+    }
+
+    func focusAddress() {
+        layoutSubtreeIfNeeded()
+        selected.focusAddress()
     }
 
     // Only commit on release. Until then the cells (including the address
@@ -277,7 +289,7 @@ private final class CompactTabView: NSView {
         let pill = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
         if field != nil {
             // The address: a quiet inset well rather than a bordered capsule.
-            let editing = field?.currentEditor() != nil
+            let editing = isEditingAddress
             NSColor.labelColor.withAlphaComponent(editing ? 0.06 : 0.1).setFill()
             pill.fill()
             if editing {
@@ -297,7 +309,7 @@ private final class CompactTabView: NSView {
     // and text selection in an active address editor to AppKit.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
-        if hit === close || (field?.currentEditor() != nil && hit !== button) { return hit }
+        if hit === close || (isEditingAddress && hit !== button) { return hit }
         return self
     }
 
@@ -329,9 +341,20 @@ private final class CompactTabView: NSView {
     override func mouseEntered(with event: NSEvent) { hovered = true }
     override func mouseExited(with event: NSEvent) { hovered = false }
 
+    var isEditingAddress: Bool { field?.currentEditor() != nil }
+
+    func focusAddress() {
+        guard let field, field.isEditable else { return }
+        field.window?.makeFirstResponder(field)
+        field.selectText(nil)
+        // AppKit doesn't send controlTextDidBeginEditing until the first edit.
+        superview?.needsLayout = true
+        needsDisplay = true
+    }
+
     @objc private func select() {
         if let field {
-            if field.isEditable { field.selectText(nil) }
+            if field.isEditable { focusAddress() }
             else { window?.makeFirstResponder(model.active?.view) }
         } else if let id { model.select(model.session.selectedWorkspace, tab: id) }
     }

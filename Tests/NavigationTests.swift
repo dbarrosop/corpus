@@ -206,7 +206,10 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(icon.image?.tiffRepresentation, globe)
         controller.focusAddress()
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(field.bounds.width, 400)
         XCTAssertEqual(editor.string, url.absoluteString)
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: url.absoluteString.utf16.count))
         editor.insertText("/more", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
         XCTAssertEqual(editor.string, url.absoluteString + "/more")
     }
@@ -325,7 +328,10 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(model.library.suggestions(for: editor.string, in: model.profile), [second, first])
         let popup = try XCTUnwrap(panel())
-        XCTAssertGreaterThanOrEqual(popup.frame.width, 400)
+        let field = try XCTUnwrap(editor.delegate as? NSTextField)
+        let anchor = window.convertToScreen(field.convert(field.bounds, to: nil))
+        XCTAssertEqual(popup.frame.width, max(400, anchor.width), accuracy: 1)
+        XCTAssertEqual(popup.frame.midX, anchor.midX, accuracy: 1)
         XCTAssertTrue(window.firstResponder === editor)
         XCTAssertNil(popup.selection)
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
@@ -350,8 +356,11 @@ final class NavigationTests: XCTestCase {
         let current = try XCTUnwrap(panel())
         let rows = current.contentView?.subviews.compactMap { $0 as? NSButton } ?? []
         let row = try XCTUnwrap(rows.first { $0.title.contains("/second") })
+        XCTAssertEqual(row.frame.width, current.frame.width - 8, accuracy: 1)
         row.performClick(nil)
         try await waitFor(browser.webView, path: "/second")
+        window.layoutIfNeeded()
+        XCTAssertLessThanOrEqual(field.bounds.width, 208)
         XCTAssertNil(panel())
 
         // Return with no explicit choice must keep the typed address.

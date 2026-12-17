@@ -36,8 +36,7 @@ final class AddressSuggestions: NSPanel {
         let anchor = window.convertToScreen(field.convert(field.bounds, to: nil))
         let rowHeight: CGFloat = 30
         let height = CGFloat(urls.count) * rowHeight + 8
-        // The compact tab may only show a host. Keep matches readable
-        // without expanding the toolbar or pushing adjacent tabs aside.
+        // Follow the expanded editor, but keep matches readable in narrow windows.
         let width = min(window.frame.width, max(400, anchor.width))
         let left = max(window.frame.minX, min(anchor.midX - width / 2, window.frame.maxX - width))
         setFrame(NSRect(x: left, y: anchor.minY - height - 4, width: width, height: height), display: false)
@@ -62,7 +61,7 @@ final class AddressSuggestions: NSPanel {
             button.title = "  " + urls[row].absoluteString
             button.toolTip = urls[row].absoluteString
             button.frame = NSRect(x: 4, y: height - 4 - CGFloat(row + 1) * rowHeight,
-                                  width: anchor.width - 8, height: rowHeight)
+                                  width: width - 8, height: rowHeight)
         }
         if parent == nil { window.addChildWindow(self, ordered: .above) }
         orderFront(nil)

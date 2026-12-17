@@ -253,9 +253,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     func focusAddress() {
         suggestions.dismiss()
         guard model.browser != nil else { return }
-        tabs.layoutSubtreeIfNeeded()
-        field.window?.makeFirstResponder(field)
-        field.selectText(nil)
+        tabs.focusAddress()
     }
 
     @objc private func saveBookmark() { onBookmark?() }
@@ -286,13 +284,18 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     func controlTextDidChange(_ notification: Notification) {
         guard let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText(),
               model.settings.suggestHistory, model.browser != nil else { suggestions.dismiss(); return }
+        tabs.layoutSubtreeIfNeeded()
         suggestions.show(model.library.suggestions(for: editor.string, in: model.profile), below: field)
     }
 
-    func controlTextDidBeginEditing(_ notification: Notification) { field.superview?.needsDisplay = true }
+    func controlTextDidBeginEditing(_ notification: Notification) {
+        tabs.needsLayout = true
+        field.superview?.needsDisplay = true
+    }
 
     func controlTextDidEndEditing(_ notification: Notification) {
         suggestions.dismiss()
+        tabs.needsLayout = true
         field.superview?.needsDisplay = true
     }
 

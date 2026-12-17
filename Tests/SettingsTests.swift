@@ -3,6 +3,21 @@ import XCTest
 @testable import Corpus
 
 final class SettingsTests: XCTestCase {
+    func testDefaultBrowserPickerClaims() throws {
+        // A scheme-only registration can pass the Launch Services browser
+        // category check but still be absent from Desktop & Dock.
+        let info = try XCTUnwrap(Bundle.main.infoDictionary)
+        let urls = try XCTUnwrap(info["CFBundleURLTypes"] as? [[String: Any]])
+        let documents = try XCTUnwrap(info["CFBundleDocumentTypes"] as? [[String: Any]])
+        func claims(_ entries: [[String: Any]], key: String) -> Set<String> {
+            Set(entries.filter {
+                $0["CFBundleTypeRole"] as? String == "Viewer" && $0["LSHandlerRank"] as? String != "None"
+            }.flatMap { $0[key] as? [String] ?? [] })
+        }
+        XCTAssertTrue(claims(urls, key: "CFBundleURLSchemes").isSuperset(of: ["http", "https"]))
+        XCTAssertTrue(claims(documents, key: "LSItemContentTypes").isSuperset(of: ["public.html", "public.xhtml"]))
+    }
+
     @MainActor
     func testPersistentPreferencesAndAccessibleLayout() async throws {
         let suite = UUID().uuidString

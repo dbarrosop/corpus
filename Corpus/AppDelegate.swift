@@ -4,6 +4,21 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var main: WorkspaceWindowController?
     private var control: ControlServer?
+    private var pendingLinks: [URL] = []
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let links = urls.filter(\.isWebAddress)
+        guard !links.isEmpty else { return }
+        // Launch Services can deliver URLs before the session has loaded,
+        // including while the recovery dialog is running.
+        guard let main else {
+            pendingLinks.append(contentsOf: links)
+            return
+        }
+        main.model.openExternalLinks(links)
+        main.window?.makeKeyAndOrderFront(nil)
+        application.activate()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Hosted tests construct independent workspaces and never touch the user's session.
@@ -37,10 +52,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let response = alert.runModal()
                 if response == .alertThirdButtonReturn, let earlier = startup.earlier {
                     session = earlier
-                } else if response == (safeFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn) {
+                } else if response == (safeFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn), pendingLinks.isEmpty {
                     session.startBlank()
                 }
-            } else if settings.blankOnLaunch {
+            } else if settings.blankOnLaunch, pendingLinks.isEmpty {
                 session.startBlank()
             }
             model = WorkspaceController(session: session, store: store, settings: settings, extensionDefaults: .standard)
@@ -51,8 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.runModal()
             model = WorkspaceController(session: Session(), settings: settings)
         }
-        main = WorkspaceWindowController(model: model)
-        main?.start()
+        let controller = WorkspaceWindowController(model: model)
+        controller.start()
+        attach(controller)
         do {
             control = try ControlServer { [weak main] request in
                 guard let main else { throw WorkspaceError("Corpus is closing.") }
@@ -60,6 +76,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } catch { NSLog("Corpus CLI unavailable: %@", error.localizedDescription) }
         NSApp.activate()
+    }
+
+    func attach(_ controller: WorkspaceWindowController) {
+        main = controller
+        if pendingLinks.isEmpty {
+            controller.model.showSelection()
+        } else {
+            controller.model.openExternalLinks(pendingLinks)
+            pendingLinks.removeAll()
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

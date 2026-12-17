@@ -344,6 +344,21 @@ final class WorkspaceController {
         openPane(.browser(url))
     }
 
+    // Only links delivered by macOS go here. Don't select the workspace via
+    // select(_:tab:) first: that could start a dormant shell or SSH session.
+    func openExternalLinks(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let name = "default"
+        if let target = session.profileWorkspaces.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            session.selectedWorkspace = target.id
+        } else {
+            let group = Workspace(name: name, profileID: profile.id)
+            session.workspaces.append(group)
+            session.selectedWorkspace = group.id
+        }
+        for url in urls { newBrowser(url) }
+    }
+
     func newTerminal() {
         openPane(.terminal(directory: session.workspace.directory ?? NSHomeDirectory()))
     }

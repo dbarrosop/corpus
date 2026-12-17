@@ -142,7 +142,6 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window?.setFrameAutosaveName("Corpus.Main")
         NSApp.mainMenu = makeMenu()
         showWindow(nil)
-        model.showSelection()
     }
 
     private func update(_ change: WorkspaceController.Update) {

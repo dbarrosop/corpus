@@ -19,6 +19,12 @@ make run
 - `make install` builds the Release configuration and installs or updates `/Applications/Corpus.app`. Quit Corpus before updating, then open the installed copy. For a per-user install without administrator access, run `make install INSTALL_DIR="$HOME/Applications"`. This installs only the app, not the optional [CLI](#projects-and-cli).
 - `make test` runs the hosted XCTest suite, including a real localhost HTTP listener, WebKit document and history, keyboard/menu routing, real PTY and Metal surface, mixed-pane continuity, layout edits and SQLite round-trips. The tests open temporary windows and start real login shells, including your normal shell startup files. They don't submit shell commands or load your saved Corpus workspace. When tmux is installed, the reattachment test uses a separate temporary tmux server with an empty configuration. The SSH detection test starts OpenSSH suspended and stops it before it can connect.
 
+## Default web browser
+
+Quit Corpus, run `make install`, then open `/Applications/Corpus.app`. In **Corpus → Settings → General → Browsing**, click **Make Default…** and confirm the macOS prompt. Alternatively, choose **Corpus** under **System Settings → Desktop & Dock → Default web browser**. If System Settings was open during the update, quit and reopen it to refresh the list. Installation alone doesn't change your default. To try it first, run `open -a /Applications/Corpus.app https://example.com`.
+
+HTTP and HTTPS links sent by macOS open in new tabs in the **default** workspace of the **current profile**. Corpus reuses the first matching workspace in that profile (case-insensitive) or creates one. Links opened while browsing privately stay private. A link that launches Corpus uses the restored profile without starting the previously selected terminal. Links opened inside Corpus and `corpus open` still use the current workspace.
+
 ## Using the prototype
 
 | Shortcut | Action |
@@ -111,7 +117,7 @@ corpus terminal . --below           # also accepts --right
 corpus open localhost:3000 --right  # omit the split option for a new tab
 ```
 
-The client launches Corpus if needed. Project and terminal paths default to the caller’s working directory; browser and terminal requests target the current workspace. Duplicate workspace names are rejected. The app and client exchange bounded JSON over a mode-0600 Unix socket in the macOS user’s private temporary directory and verify peer UIDs. Other processes running as your user can also invoke these actions. There is no TCP port, URL scheme, shell command or terminal-input API. Avoid putting secrets in CLI arguments, which may be visible to local processes or saved in shell history.
+The client launches Corpus if needed. Project and terminal paths default to the caller’s working directory; browser and terminal requests target the current workspace. Duplicate workspace names are rejected. The app and client exchange bounded JSON over a mode-0600 Unix socket in the macOS user’s private temporary directory and verify peer UIDs. Other processes running as your user can also invoke these actions. There is no TCP port, custom URL scheme, shell command or terminal-input API. Avoid putting secrets in CLI arguments, which may be visible to local processes or saved in shell history.
 
 ## Terminal and browser integrations
 

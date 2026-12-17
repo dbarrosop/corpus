@@ -47,6 +47,92 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testExternalLinksAtLaunchSkipDormantTerminals() async throws {
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        var session = Session()
+        let work = BrowserProfile(id: UUID(), name: "Work")
+        session.savedProfiles = [.standard, work]
+        session.workspace.profileID = work.id
+        session.workspace.insert(Tab(.terminal(directory: "/tmp")))
+        let previous = session.workspace
+        session.workspaces.append(Workspace(name: "default"))
+        var target = Workspace(name: "Default", profileID: work.id)
+        let dormant = Tab(.terminal(directory: "/tmp"))
+        target.insert(dormant)
+        target.expanded = false
+        session.workspaces.append(target)
+
+        let delegate = AppDelegate()
+        let first = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/first"))
+        let second = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/second?q=a%2Bb#part"))
+        delegate.application(NSApp, open: [first])
+        delegate.application(NSApp, open: [URL(fileURLWithPath: "/tmp/file.html"), second])
+
+        let model = WorkspaceController(session: session)
+        let controller = WorkspaceWindowController(model: model)
+        defer { controller.window?.orderOut(nil); model.shutdown() }
+        controller.window?.makeKeyAndOrderFront(nil)
+        delegate.attach(controller)
+
+        XCTAssertEqual(model.session.workspaces.first, previous)
+        XCTAssertEqual(model.profile.id, work.id)
+        XCTAssertEqual(model.session.selectedWorkspace, target.id)
+        XCTAssertTrue(model.session.workspace.expanded)
+        XCTAssertEqual(model.session.workspace.tabs.map { $0.current.content },
+                       [dormant.current.content, .browser(first), .browser(second)])
+        XCTAssertEqual(model.live.count, 2)
+        XCTAssertNil(model.live[dormant.focus])
+        let view = try XCTUnwrap(model.browser?.webView)
+        try await waitFor(view, path: "/second")
+        XCTAssertEqual(view.url, second)
+        XCTAssertTrue(model.session.isValid)
+    }
+
+    @MainActor
+    func testExternalLinksFollowCurrentProfileAndKeepPrivateTabsPrivate() throws {
+        let delegate = AppDelegate()
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        defer { controller.window?.orderOut(nil); model.shutdown() }
+        let original = model.session.workspace
+        delegate.attach(controller)
+        XCTAssertEqual(model.session.workspace, original)
+        XCTAssertNotNil(model.browser)
+        model.addWorkspace("Default")
+        let personal = model.session.workspace
+        model.createProfile("Work")
+        let project = model.session.workspace
+        let link = try XCTUnwrap(URL(string: "https://127.0.0.1:1/path"))
+        delegate.application(NSApp, open: [link])
+        let target = model.session.workspace
+        XCTAssertEqual(target.name, "default")
+        XCTAssertEqual(target.tabs.count, 1)
+        XCTAssertEqual(target.profileID, project.profileID)
+        XCTAssertEqual(model.browser?.requestedURL, link)
+        XCTAssertTrue(controller.window?.isVisible == true)
+
+        model.activateProfile(.ephemeral)
+        let privateGroup = model.session.workspace
+        let rejected = ["javascript:alert(1)", "ssh://example.org", "https://user:pass@example.org"].compactMap { URL(string: $0) }
+        delegate.application(NSApp, open: rejected)
+        XCTAssertEqual(model.session.workspace, privateGroup)
+        delegate.application(NSApp, open: [link])
+        XCTAssertTrue(model.profile.isPrivate)
+        XCTAssertEqual(model.session.workspace.name, "default")
+        XCTAssertEqual(model.session.workspace.tabs.count, 1)
+        XCTAssertFalse(model.session.snapshot.workspaces.contains { $0.id == model.session.selectedWorkspace })
+
+        model.select(project.id)
+        delegate.application(NSApp, open: [link, link])
+        XCTAssertEqual(model.session.selectedWorkspace, target.id)
+        XCTAssertEqual(model.session.workspace.tabs.count, 3)
+        XCTAssertTrue(model.session.workspaces.contains(personal))
+        XCTAssertTrue(model.session.workspaces.contains(project))
+        XCTAssertTrue(model.session.isValid)
+    }
+
+    @MainActor
     func testLiveNetworkCaptureAndCleanup() async throws {
         let (listener, port) = try await startServer()
         defer { listener.cancel() }

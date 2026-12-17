@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 
 guard CommandLine.arguments.count == 3, !CommandLine.arguments[2].isEmpty else {
@@ -35,6 +36,11 @@ do {
         try files.moveItem(at: copy, to: target)
     }
     print("Installed \(target.path)")
+    // Refresh the installed copy's URL handlers without changing the user's defaults.
+    let status = LSRegisterURL(target as CFURL, true)
+    if status != noErr {
+        fputs("Launch Services registration failed (\(status)). Open the installed app to register it.\n", stderr)
+    }
 } catch {
     fputs("Failed to install \(target.path): \(error.localizedDescription)\n", stderr)
     exit(1)

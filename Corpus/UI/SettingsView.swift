@@ -37,6 +37,7 @@ struct SettingsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Section("Browsing") {
+                        DefaultBrowserSetting()
                         Picker("Search engine", selection: $settings.searchEngine) {
                             ForEach(SearchEngine.allCases, id: \.self) { Text($0.rawValue) }
                         }
@@ -85,6 +86,58 @@ struct SettingsView: View {
         }
         .padding(12)
         .frame(minWidth: 520, minHeight: 450)
+    }
+}
+
+private struct DefaultBrowserSetting: View {
+    @State private var isDefault = false
+    @State private var requesting = false
+    @State private var error: String?
+
+    var body: some View {
+        LabeledContent("Default web browser") {
+            if isDefault {
+                Text("Corpus")
+            } else {
+                Button("Make Default…") {
+                    Task { await requestDefault() }
+                }
+                .disabled(requesting)
+            }
+        }
+        .onAppear { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
+        }
+        if let error, !isDefault {
+            Text(error).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func handles(_ scheme: String) -> Bool {
+        guard let url = URL(string: "\(scheme)://example.com"),
+              let app = NSWorkspace.shared.urlForApplication(toOpen: url) else { return false }
+        return Bundle(url: app)?.bundleIdentifier == Bundle.main.bundleIdentifier
+    }
+
+    private func refresh() {
+        isDefault = handles("http") && handles("https")
+    }
+
+    private func requestDefault() async {
+        requesting = true
+        error = nil
+        defer { requesting = false; refresh() }
+        do {
+            // macOS normally changes both schemes with one confirmation.
+            // Never prompt for the second scheme if the first was declined.
+            for scheme in ["http", "https"] where !handles(scheme) {
+                try await NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpenURLsWithScheme: scheme)
+                guard handles(scheme) else { return }
+            }
+        } catch {
+            self.error = "Default browser not changed. \(error.localizedDescription)"
+        }
     }
 }
 

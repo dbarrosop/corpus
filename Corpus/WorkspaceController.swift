@@ -67,6 +67,13 @@ final class WorkspaceController {
     func context(for profile: BrowserProfile) -> BrowserContext {
         if let context = contexts[profile.id] { return context }
         let context = BrowserContext(profile, extensionDefaults: extensionDefaults)
+        if #available(macOS 15.4, *), let host = context.extensions as? ExtensionHost {
+            host.openAccountTab = { [weak self] url in
+                guard let self, self.profile.id == profile.id, self.browser != nil else { return nil }
+                self.newBrowser(url)
+                return self.browser?.webView
+            }
+        }
         contexts[profile.id] = context
         return context
     }

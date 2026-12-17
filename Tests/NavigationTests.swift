@@ -459,6 +459,37 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(try ContentBlocking.domains("Example.org\nexample.org"), ["example.org"])
     }
 
+    private func writeExtensionFixture(at root: URL) throws -> String {
+        let manifest = """
+        {"manifest_version":3,"name":"Corpus fixture","version":"1.0","description":"Injection test",
+         "permissions":["storage"], "optional_permissions":["cookies"],
+         "optional_host_permissions":["https://example.org/*"],
+         "content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["early.js"],"run_at":"document_start","world":"MAIN"},
+                            {"matches":["http://127.0.0.1/*"],"js":["hello.js"],"run_at":"document_end"}],
+         "web_accessible_resources":[{"matches":["http://127.0.0.1/*"],"resources":["picker.html"]}]}
+        """
+        try Data(manifest.utf8).write(to: root.appendingPathComponent("manifest.json"))
+        // As with a passkey extension, the page-world script runs first, then
+        // an isolated content script puts the extension's picker in a frame.
+        let hello = """
+        document.documentElement.dataset.corpus = 'injected';
+        const frame = document.createElement('iframe');
+        frame.src = browser.runtime.getURL('picker.html');
+        document.body.appendChild(frame);
+        """
+        try Data(hello.utf8).write(to: root.appendingPathComponent("hello.js"))
+        let early = """
+        window.corpusEarly = document.readyState;
+        window.corpusPicker = new Promise(resolve => addEventListener('message', event => {
+            if (event.data === 'picker-ready') resolve(event.origin);
+        }));
+        """
+        try Data(early.utf8).write(to: root.appendingPathComponent("early.js"))
+        try Data("<script src='picker.js'></script>".utf8).write(to: root.appendingPathComponent("picker.html"))
+        try Data("parent.postMessage('picker-ready', '*')".utf8).write(to: root.appendingPathComponent("picker.js"))
+        return manifest
+    }
+
     @MainActor
     func testExtensionInjectionIsolationUpdateAndRevocation() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WKWebExtension needs macOS 15.4") }
@@ -472,14 +503,7 @@ final class NavigationTests: XCTestCase {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
-        let manifest = """
-        {"manifest_version":3,"name":"Corpus fixture","version":"1.0","description":"Injection test",
-         "permissions":["storage"], "optional_permissions":["cookies"],
-         "optional_host_permissions":["https://example.org/*"],
-         "content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["hello.js"],"run_at":"document_end"}]}
-        """
-        try Data(manifest.utf8).write(to: root.appendingPathComponent("manifest.json"))
-        try Data("document.documentElement.dataset.corpus='injected'".utf8).write(to: root.appendingPathComponent("hello.js"))
+        let manifest = try writeExtensionFixture(at: root)
         let bundle = try await WKWebExtension(resourceBaseURL: root)
         let install = ExtensionInstallation(url: root, identifier: "local.test", team: "A", codeHash: Data([1]), build: "1")
         let fixture = try ExtensionPackage(installation: install, bundle: bundle)
@@ -509,9 +533,10 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(loaded.hasPermission(.storage))
         XCTAssertFalse(loaded.hasPermission(.cookies))
         XCTAssertEqual(loaded.uniqueIdentifier, approval.origin.uuidString)
-        let delegate: any WKWebExtensionControllerDelegate = host
-        XCTAssertTrue(delegate.responds(to: #selector(WKWebExtensionControllerDelegate.webExtensionController(_:sendMessage:toApplicationWithIdentifier:for:replyHandler:))))
-        XCTAssertTrue(delegate.responds(to: #selector(WKWebExtensionControllerDelegate.webExtensionController(_:connectUsing:for:completionHandler:))))
+        XCTAssertFalse(loaded.hasPermission(.nativeMessaging))
+        XCTAssertNotNil(loaded.deniedPermissions[.nativeMessaging])
+        XCTAssertTrue(loaded.unsupportedAPIs.contains("browser.runtime.sendNativeMessage"))
+        XCTAssertTrue(loaded.unsupportedAPIs.contains("browser.runtime.connectNative"))
 
         func visit(_ browser: BrowserSession, path: String) async throws -> Bool {
             browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)")))
@@ -521,6 +546,12 @@ final class NavigationTests: XCTestCase {
         }
         let first = try await visit(browser, path: "/permitted")
         XCTAssertTrue(first)
+        let early = try await browser.webView.evaluateJavaScript("window.corpusEarly")
+        XCTAssertEqual(early as? String, "loading")
+        let picker = try await browser.webView.callAsyncJavaScript("""
+            return Promise.race([window.corpusPicker, new Promise(resolve => setTimeout(() => resolve('timeout'), 3000))])
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(picker as? String, "webkit-extension://\(approval.origin.uuidString.lowercased())")
         let isolated = try await visit(other, path: "/private")
         XCTAssertFalse(isolated)
         let next = ExtensionInstallation(url: root, identifier: fixture.id, team: "A", codeHash: Data([2]), build: "2")

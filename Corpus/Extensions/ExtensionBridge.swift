@@ -102,8 +102,48 @@ extension ExtensionHost: WKWebExtensionControllerDelegate, NSWindowDelegate {
         completionHandler(WorkspaceError("Native messaging is disabled."))
     }
 
-    func performAction(_ id: String) {
-        guard let context = loaded[id], let tab = window.active, tab.view?.window?.isKeyWindow == true,
+    static func isProtonAccountURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "account.proton.me"
+            && url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController,
+                                openNewTabUsing configuration: WKWebExtension.TabConfiguration,
+                                for context: WKWebExtensionContext,
+                                completionHandler: @escaping ((any WKWebExtensionTab)?, Error?) -> Void) {
+        guard controller === self.controller, context.isLoaded, window.active != nil,
+              packages.contains(where: { $0.installation.isProtonPass && loaded[$0.id] === context }),
+              let url = configuration.url else {
+            completionHandler(nil, WorkspaceError("Extension tab creation is unavailable."))
+            return
+        }
+        if controller.extensionContext(for: url) === context {
+            // Proton opens its settings as an extension URL via tabs.create().
+            // Keep it out of normal tabs, session history and developer tools.
+            showExtensionPage(url, in: context)
+            completionHandler(nil, nil)
+        } else if Self.isProtonAccountURL(url), let view = openAccountTab?(url), let tab = window.tab(view) {
+            completionHandler(tab, nil)
+        } else {
+            completionHandler(nil, WorkspaceError("Only Proton account pages can open in this profile."))
+        }
+    }
+
+    func prepareAction(_ id: String, for tab: ExtensionTab) async throws -> WKWebExtensionContext? {
+        guard let context = loaded[id], window.active === tab else { return nil }
+        // On cold startup WebKit can terminate the popup's web process if
+        // Proton navigates it before its background worker has finished loading.
+        if context.webExtension.hasBackgroundContent,
+           packages.contains(where: { $0.id == id && $0.installation.isProtonPass }) {
+            try await context.loadBackgroundContent()
+        }
+        guard loaded[id] === context, context.isLoaded, window.active === tab else { return nil }
+        return context
+    }
+
+    func performAction(_ id: String) async throws {
+        guard let tab = window.active, tab.view?.window?.isKeyWindow == true,
+              let context = try await prepareAction(id, for: tab), tab.view?.window?.isKeyWindow == true,
               let action = context.action(for: tab), action.isEnabled else { return }
         dismissPopup()
         if action.presentsPopup { pendingAction = context }
@@ -127,12 +167,16 @@ extension ExtensionHost: WKWebExtensionControllerDelegate, NSWindowDelegate {
     }
 
     func showOptions(_ id: String) {
-        guard let context = loaded[id], let url = context.optionsPageURL,
-              let configuration = context.webViewConfiguration else { return }
+        guard let context = loaded[id], let url = context.optionsPageURL else { return }
+        showExtensionPage(url, in: context)
+    }
+
+    private func showExtensionPage(_ url: URL, in context: WKWebExtensionContext) {
+        guard let configuration = context.webViewConfiguration else { return }
         dismissExtensionUI()
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
                             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        panel.title = "Extension Options — \(context.webExtension.displayName ?? id)"
+        panel.title = "Extension — \(context.webExtension.displayName ?? context.uniqueIdentifier)"
         panel.isReleasedWhenClosed = false
         let view = WKWebView(frame: .zero, configuration: configuration)
         panel.contentView = view

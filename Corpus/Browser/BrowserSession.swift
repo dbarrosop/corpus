@@ -140,6 +140,13 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
             return .download
         }
         if action.targetFrame?.isMainFrame == false {
+            // Inline extension UI (e.g. the passkey picker) uses extension
+            // subframes. WebKit enforces web_accessible_resources. Never allow
+            // privileged extension URLs in a normal top-level browser view.
+            if #available(macOS 15.4, *), url.scheme == "webkit-extension",
+               webView.configuration.webExtensionController?.extensionContext(for: url)?.isLoaded == true {
+                return .allow
+            }
             let internalFrame = ["about", "data", "blob"].contains(url.scheme?.lowercased() ?? "")
             return url.isWebAddress || internalFrame ? .allow : .cancel
         }

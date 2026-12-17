@@ -46,7 +46,7 @@ final class WebExtensionProbeTests: XCTestCase {
         }
         let manifest = """
         {"manifest_version":3,"name":"Fixture","version":"1.0","description":"Profile test",
-         "permissions":["storage"], "action":{"default_title":"Fixture action"},
+         "permissions":["storage"], "optional_permissions":["nativeMessaging"], "action":{"default_title":"Fixture action"},
          "options_ui":{"page":"options.html","open_in_tab":true}}
         """
         try Data(manifest.utf8).write(to: root.appendingPathComponent("manifest.json"))
@@ -79,6 +79,10 @@ final class WebExtensionProbeTests: XCTestCase {
             return view
         }
         let view = try await options(host)
+        let denied = try await view.evaluateJavaScript("""
+            typeof browser.runtime.sendNativeMessage === 'undefined' && typeof browser.runtime.connectNative === 'undefined'
+            """)
+        XCTAssertEqual(denied as? Bool, true)
         _ = try await view.callAsyncJavaScript("await browser.storage.local.set({color:'blue'}); return true",
                                                arguments: [:], in: nil, contentWorld: .page)
         let oldOrigin = host.loaded[fixture.id]?.baseURL
@@ -113,7 +117,7 @@ final class WebExtensionProbeTests: XCTestCase {
     }
 
     @MainActor
-    func testRejectRequiredNativeMessaging() async throws {
+    func testProtonPassRequiresBothSigningIdentifiersAndProfileApproval() async throws {
         guard #available(macOS 15.4, *) else { throw XCTSkip("WKWebExtension needs macOS 15.4") }
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -123,9 +127,57 @@ final class WebExtensionProbeTests: XCTestCase {
         """
         try Data(manifest.utf8).write(to: root.appendingPathComponent("manifest.json"))
         let bundle = try await WKWebExtension(resourceBaseURL: root)
-        let install = ExtensionInstallation(url: root, identifier: "local.native", team: "A", codeHash: Data([1]), build: "1")
-        XCTAssertThrowsError(try ExtensionPackage(installation: install, bundle: bundle)) { error in
-            XCTAssertTrue(error.localizedDescription.contains("native messaging"))
+        let proton = "me.proton.pass.catalyst.safari-extension"
+        func fixture(_ id: String, _ team: String) throws -> ExtensionPackage {
+            let installation = ExtensionInstallation(url: root, identifier: id, team: team, codeHash: Data([1]), build: "1")
+            return try ExtensionPackage(installation: installation, bundle: bundle)
+        }
+        XCTAssertThrowsError(try fixture("local.native", "A"))
+        XCTAssertThrowsError(try fixture("local.native", "2SB5Z68H26"))
+        XCTAssertThrowsError(try fixture(proton, "A"))
+        let package = try fixture(proton, "2SB5Z68H26")
+        XCTAssertTrue(package.installation.isProtonPass)
+        XCTAssertFalse(package.access.permissions.contains("nativeMessaging"))
+        XCTAssertFalse(package.permissions.contains(.nativeMessaging))
+        XCTAssertTrue(package.access.features.contains { $0.contains("passkeys") })
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let profile = BrowserProfile(id: UUID(), name: "Fixture")
+        let unapproved = try XCTUnwrap(BrowserContext(profile, extensionDefaults: defaults).extensions as? ExtensionHost)
+        unapproved.reconcile([package], issues: [])
+        XCTAssertTrue(unapproved.loaded.isEmpty)
+        do {
+            try await unapproved.enable(package)
+            XCTFail("The synthetic package must not pass signature revalidation.")
+        } catch { XCTAssertTrue(unapproved.loaded.isEmpty) }
+        unapproved.shutdown()
+
+        // Exercise the trusted side of the discovery boundary with a local
+        // manifest. This has no native handler and sends no native messages.
+        ExtensionApprovals(profile: profile.id, defaults: defaults).save(package.approval(previous: nil))
+        let host = try XCTUnwrap(BrowserContext(profile, extensionDefaults: defaults).extensions as? ExtensionHost)
+        defer { host.shutdown() }
+        host.reconcile([package], issues: [])
+        let loaded = try XCTUnwrap(host.loaded[proton])
+        XCTAssertFalse(loaded.hasPermission(.nativeMessaging))
+        XCTAssertFalse(loaded.hasAccessToPrivateData)
+        XCTAssertTrue(loaded.unsupportedAPIs.contains("browser.runtime.sendNativeMessage"))
+        let delegate: any WKWebExtensionControllerDelegate = host
+        XCTAssertTrue(delegate.responds(to: #selector(WKWebExtensionControllerDelegate.webExtensionController(_:sendMessage:toApplicationWithIdentifier:for:replyHandler:))))
+        XCTAssertTrue(delegate.responds(to: #selector(WKWebExtensionControllerDelegate.webExtensionController(_:connectUsing:for:completionHandler:))))
+        try host.disable(proton)
+        XCTAssertFalse(loaded.hasPermission(.nativeMessaging))
+        XCTAssertFalse(loaded.isLoaded)
+    }
+
+    @MainActor
+    func testProtonAccountTabDestinations() throws {
+        guard #available(macOS 15.4, *) else { throw XCTSkip("WKWebExtension needs macOS 15.4") }
+        XCTAssertTrue(ExtensionHost.isProtonAccountURL(try XCTUnwrap(URL(string: "https://account.proton.me/authorize?x=1"))))
+        for value in ["https://account.proton.me.evil.test/", "http://account.proton.me/",
+                      "https://user@account.proton.me/", "https://account.proton.me:123/", "file:///tmp/login"] {
+            XCTAssertFalse(ExtensionHost.isProtonAccountURL(try XCTUnwrap(URL(string: value))), value)
         }
     }
 

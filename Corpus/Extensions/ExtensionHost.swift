@@ -27,8 +27,10 @@ final class ExtensionHost: NSObject, BrowserExtensions {
     private(set) var reviewNeeded = Set<String>()
     private(set) var scanning = false
     @ObservationIgnored private var scan: Task<Void, Never>?
+    @ObservationIgnored private var protonStartup: Task<Void, Never>?
     @ObservationIgnored private var didScan = false
     @ObservationIgnored private var stopped = false
+    @ObservationIgnored var openAccountTab: ((URL) -> WKWebView?)?
     @ObservationIgnored var optionsPanel: NSPanel?
     @ObservationIgnored var popup: NSPopover?
     @ObservationIgnored var pendingAction: WKWebExtensionContext?
@@ -54,8 +56,8 @@ final class ExtensionHost: NSObject, BrowserExtensions {
     // Only users who enabled extensions pay discovery cost at first load.
     // Concurrent first navigations in a split share a single verification.
     func prepare() async {
-        guard !didScan, approvals.hasEnabled else { return }
-        await refresh()
+        if !didScan, approvals.hasEnabled { await refresh() }
+        await protonStartup?.value
     }
 
     func refreshIfEnabled() {
@@ -135,6 +137,7 @@ final class ExtensionHost: NSObject, BrowserExtensions {
         else { throw WorkspaceError("The installed extensions changed. Review the current list and try again.") }
         try load(package, approval: package.approval(previous: approvals.records[package.id]))
         reviewNeeded.remove(package.id)
+        if package.installation.isProtonPass { await protonStartup?.value }
     }
 
     private func load(_ package: ExtensionPackage, approval: ExtensionApproval) throws {
@@ -147,11 +150,27 @@ final class ExtensionHost: NSObject, BrowserExtensions {
         context.baseURL = URL(string: "webkit-extension://\(approval.origin.uuidString.lowercased())/")!
         context.hasAccessToPrivateData = false
         context.unsupportedAPIs = ["browser.runtime.sendNativeMessage", "browser.runtime.connectNative"]
+        context.deniedPermissions = [.nativeMessaging: .distantFuture]
         context.grantedPermissions = Dictionary(uniqueKeysWithValues: package.permissions.map { ($0, .distantFuture) })
         context.grantedPermissionMatchPatterns = Dictionary(uniqueKeysWithValues: package.sites.map { ($0, .distantFuture) })
         try controller.load(context)
         loaded[package.id] = context
         approvals.save(approval)
+
+        // Start Proton before the first page sends messages to its service
+        // worker. Restored splits share this wait; other extensions stay lazy.
+        if package.installation.isProtonPass, bundle.hasBackgroundContent {
+            let id = package.id
+            protonStartup = Task { [weak self] in
+                do { try await context.loadBackgroundContent() }
+                catch {
+                    guard let self, self.loaded[id] === context else { return }
+                    self.issues.append("Proton Pass could not start: \(error.localizedDescription)")
+                    try? self.disable(id)
+                }
+                if self?.loaded[id] === context { self?.protonStartup = nil }
+            }
+        }
     }
 
     func disable(_ id: String) throws {
@@ -162,6 +181,10 @@ final class ExtensionHost: NSObject, BrowserExtensions {
 
     private func unload(_ id: String) throws {
         guard let context = loaded[id] else { return }
+        if id == ExtensionInstallation.protonPassIdentifier {
+            protonStartup?.cancel()
+            protonStartup = nil
+        }
         dismissExtensionUI()
         context.grantedPermissions = [:]
         context.grantedPermissionMatchPatterns = [:]
@@ -171,6 +194,7 @@ final class ExtensionHost: NSObject, BrowserExtensions {
 
     func shutdown() {
         stopped = true
+        openAccountTab = nil
         scan?.cancel()
         dismissExtensionUI()
         for id in Array(loaded.keys) { try? unload(id) }

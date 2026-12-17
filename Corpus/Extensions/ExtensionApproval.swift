@@ -76,12 +76,19 @@ struct ExtensionPackage: Identifiable {
         extensionBundle = bundle
         name = bundle.displayName ?? installation.identifier
         version = bundle.displayVersion ?? installation.build
-        permissions = bundle.requestedPermissions
-        guard !permissions.contains(.nativeMessaging) else {
+        // Proton Pass also implements WebAuthn in its web extension. Its
+        // Safari companion is not necessary to start the worker or sign-in UI.
+        // Never grant or persist nativeMessaging, even for this exception.
+        if bundle.requestedPermissions.contains(.nativeMessaging), !installation.isProtonPass {
             throw WorkspaceError("Requires native messaging, which Corpus does not allow.")
         }
+        permissions = bundle.requestedPermissions.subtracting([.nativeMessaging])
         sites = bundle.allRequestedMatchPatterns.union(bundle.requestedPermissionMatchPatterns)
         var features = Set<String>()
+        if installation.isProtonPass {
+            features.insert("Opens Proton account pages for sign-in")
+            features.insert("Can offer to save and use passkeys on matching sites")
+        }
         if bundle.hasInjectedContent { features.insert("Runs scripts or styles on matching sites") }
         if bundle.hasBackgroundContent { features.insert("Runs in the background") }
         if bundle.hasContentModificationRules { features.insert("Can modify network requests") }

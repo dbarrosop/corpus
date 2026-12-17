@@ -70,6 +70,10 @@ struct ExtensionSettings: View {
                     Text("Update paused. Review the new version before enabling.").foregroundStyle(.orange)
                     Button("Forget Approval") { disable(package) }.buttonStyle(.link)
                 }
+                if package.installation.isProtonPass, context != nil {
+                    Text("Web-only mode. Sign in through Extensions → Proton Pass, then reload the site where you want to use a passkey.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if let error = context?.errors.first { Text(error.localizedDescription).font(.caption) }
             }
             Spacer()
@@ -115,7 +119,11 @@ private struct ExtensionReview: View {
                     if !package.access.features.isEmpty {
                         Text(package.access.features.sorted().joined(separator: "\n")).fontWeight(.medium)
                     }
-                    permissions("Required permissions", package.access.permissions)
+                    if package.installation.isProtonPass {
+                        Text("Web-only mode: nativeMessaging is not granted. Sign in to Proton Pass separately in this profile. Safari’s native helper and desktop unlock are unavailable.")
+                            .foregroundStyle(.secondary)
+                    }
+                    permissions("Permissions to grant", package.access.permissions)
                     permissions("Website access", package.access.sites)
                     if !package.access.sites.isEmpty {
                         Text("The extension can read or change data on matching sites, including sensitive information.")
@@ -182,7 +190,10 @@ extension WorkspaceWindowController: NSMenuDelegate {
     @objc private func invokeExtension(_ item: NSMenuItem) {
         guard #available(macOS 15.4, *), let id = item.representedObject as? String,
               let host = model.browser?.context.extensions as? ExtensionHost else { return }
-        host.performAction(id)
+        Task {
+            do { try await host.performAction(id) }
+            catch { NSApp.presentError(error) }
+        }
     }
 
     @objc private func manageExtensions() {

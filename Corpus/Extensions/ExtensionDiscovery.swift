@@ -7,6 +7,10 @@ struct ExtensionInstallation: Equatable, Sendable {
     let team: String
     let codeHash: Data
     let build: String
+
+    // Both fields come from the verified .appex signature, not its name or manifest.
+    static let protonPassIdentifier = "me.proton.pass.catalyst.safari-extension"
+    var isProtonPass: Bool { identifier == Self.protonPassIdentifier && team == "2SB5Z68H26" }
 }
 
 enum ExtensionDiscovery {

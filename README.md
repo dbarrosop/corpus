@@ -16,6 +16,7 @@ make run
 
 - `make setup` downloads checksum-pinned Zig 0.17.1 and Ghostty 1.4.0, builds the native XCFramework/resources, and generates `Corpus.xcodeproj` from **project.yml**. The first run can take several minutes and several GB. No installed Ghostty app is required. See [Ghostty build and API notes](Docs/Ghostty.md).
 - `make build` creates `.build/DerivedData/Build/Products/Debug/Corpus.app`. Alternatively, open the generated project and run the Corpus scheme. GRDB.swift 7.12.1 is resolved by SwiftPM. Re-run setup after adding source files. Generated artifacts are ignored.
+- `make install` builds the Release configuration and installs or updates `/Applications/Corpus.app`. Quit Corpus before updating, then open the installed copy. For a per-user install without administrator access, run `make install INSTALL_DIR="$HOME/Applications"`. This installs only the app, not the optional [CLI](#projects-and-cli).
 - `make test` runs the hosted XCTest suite, including a real localhost HTTP listener, WebKit document and history, keyboard/menu routing, real PTY and Metal surface, mixed-pane continuity, layout edits and SQLite round-trips. The tests open temporary windows and start real login shells, including your normal shell startup files. They don't submit shell commands or load your saved Corpus workspace. When tmux is installed, the reattachment test uses a separate temporary tmux server with an empty configuration. The SSH detection test starts OpenSSH suspended and stops it before it can connect.
 
 ## Using the prototype

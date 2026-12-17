@@ -1,19 +1,25 @@
-XCODE = xcodebuild -project Corpus.xcodeproj -scheme Corpus -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/DerivedData
+XCODE = xcodebuild -project Corpus.xcodeproj -scheme Corpus -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/DerivedData
+PRODUCTS = .build/DerivedData/Build/Products
+INSTALL_DIR ?= /Applications
 
-.PHONY: build setup run test test-proton-pass
+.PHONY: build setup run install test test-proton-pass
 build: setup
-	$(XCODE) build
+	$(XCODE) -configuration Debug build
 
 setup:
 	Scripts/build-ghostty.sh
 	xcodegen generate
 
 run: build
-	open .build/DerivedData/Build/Products/Debug/Corpus.app
+	open "$(PRODUCTS)/Debug/Corpus.app"
+
+install: setup
+	$(XCODE) -configuration Release build
+	xcrun swift Scripts/install.swift "$(PRODUCTS)/Release/Corpus.app" "$(INSTALL_DIR)"
 
 test: setup
-	$(XCODE) test
+	$(XCODE) -configuration Debug test
 
 # Opt-in only: loads the signed Proton Pass for Safari installed on this Mac.
 test-proton-pass: setup
-	$(XCODE) -only-testing:CorpusTests/ProtonPassSmokeTests 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$$(inherited) PROTON_PASS_SMOKE' test
+	$(XCODE) -configuration Debug -only-testing:CorpusTests/ProtonPassSmokeTests 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$$(inherited) PROTON_PASS_SMOKE' test

@@ -40,16 +40,63 @@ enum SidebarTarget {
     }
 }
 
+/// SwiftUI can skip a destination's exit when rows move under the pointer.
+/// Own one guide per sidebar, keyed by the view, not the destination: the
+/// workspace header, New Tab button and empty space can all target the same ID.
+@MainActor @Observable
+final class SidebarDropState {
+    private var active: (owner: UUID, guide: SidebarTarget.Guide)?
+
+    func guide(for owner: UUID) -> SidebarTarget.Guide? {
+        active?.owner == owner ? active?.guide : nil
+    }
+
+    func show(_ guide: SidebarTarget.Guide, for owner: UUID) {
+        guard self.guide(for: owner) != guide else { return }
+        active = (owner, guide)
+    }
+
+    func leave(_ owner: UUID) {
+        // A delayed exit from the previous row must not erase the next guide.
+        if active?.owner == owner { end() }
+    }
+
+    func end() { active = nil }
+}
+
 struct SidebarDrop: ViewModifier {
     let model: WorkspaceController
     let target: SidebarTarget
-    @State private var guide: SidebarTarget.Guide?
+    @Environment(SidebarDropState.self) private var state
+    @State private var owner = UUID()
+
+    @ViewBuilder
+    private func trackingDrag(_ content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.onDragSessionUpdated { session in
+                // The source also sees cancellation and drops outside the list.
+                if case .ended = session.phase { state.end() }
+            }
+        } else {
+            // macOS 15 has no SwiftUI drag-end callback. Only watch while
+            // this row owns a guide, and stop as soon as the owner changes.
+            let showing = state.guide(for: owner) != nil
+            content.task(id: showing) {
+                guard showing else { return }
+                while NSEvent.pressedMouseButtons & 1 != 0 {
+                    do { try await Task.sleep(for: .milliseconds(80)) }
+                    catch { return }
+                }
+                if !Task.isCancelled { state.leave(owner) }
+            }
+        }
+    }
 
     func body(content: Content) -> some View {
-        content
+        trackingDrag(content)
             .contentShape(Rectangle())
             .overlay {
-                if let guide {
+                if let guide = state.guide(for: owner) {
                     if guide == .inside {
                         RoundedRectangle(cornerRadius: 6)
                             .fill(Color.accentColor.opacity(0.10))
@@ -70,24 +117,28 @@ struct SidebarDrop: ViewModifier {
                     }
                 }
             }
-            .onDrop(of: [LayoutItem.contentType], delegate: Receiver(model: model, target: target, guide: $guide))
+            .onDrop(of: [LayoutItem.contentType], delegate: Receiver(model: model, target: target, state: state, owner: owner))
+            .onDisappear { state.leave(owner) }
     }
 
     private struct Receiver: DropDelegate {
         let model: WorkspaceController
         let target: SidebarTarget
-        @Binding var guide: SidebarTarget.Guide?
+        let state: SidebarDropState
+        let owner: UUID
 
-        func dropEntered(info: DropInfo) { guide = target.guide(at: info.location.y) }
-        func dropExited(info: DropInfo) { guide = nil }
+        func dropEntered(info: DropInfo) { state.show(target.guide(at: info.location.y), for: owner) }
+        func dropExited(info: DropInfo) { state.leave(owner) }
 
         func dropUpdated(info: DropInfo) -> DropProposal? {
-            guide = target.guide(at: info.location.y)
+            state.show(target.guide(at: info.location.y), for: owner)
             return DropProposal(operation: .move)
         }
 
         func performDrop(info: DropInfo) -> Bool {
-            guide = nil
+            // Clear before validation, asynchronous transfer or tree changes,
+            // including rejected or no-op moves.
+            state.end()
             let providers = info.itemProviders(for: [LayoutItem.contentType])
             guard providers.count == 1, let provider = providers.first else { return false }
             let destination = target.destination(at: info.location.y)

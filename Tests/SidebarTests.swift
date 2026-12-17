@@ -7,6 +7,32 @@ import XCTest
 
 final class SidebarTests: XCTestCase {
     @MainActor
+    func testOnlyCurrentDropGuideSurvivesMissingOrDelayedExits() {
+        let state = SidebarDropState()
+        let row = UUID(), child = UUID()
+        state.show(.inside, for: row)
+        XCTAssertEqual(state.guide(for: row), .inside)
+
+        // Cross a Split Right target and a child insertion point without
+        // SwiftUI notifying the first row that the pointer left it.
+        state.show(.above, for: child)
+        XCTAssertNil(state.guide(for: row))
+        XCTAssertEqual(state.guide(for: child), .above)
+        state.leave(row)
+        XCTAssertEqual(state.guide(for: child), .above)
+        state.show(.below, for: child)
+        XCTAssertEqual(state.guide(for: child), .below)
+
+        // A drop, rejection, or cancellation clears the whole preview.
+        state.end()
+        XCTAssertNil(state.guide(for: child))
+        XCTAssertNil(state.guide(for: row))
+        state.show(.inside, for: row)
+        state.leave(row)
+        XCTAssertNil(state.guide(for: row))
+    }
+
+    @MainActor
     func testDropZonesAndLocalTransfer() async throws {
         let group = UUID(), tab = UUID(), pane = UUID()
         let row = SidebarTarget.tab(workspace: group, id: tab)

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct Sidebar: View {
     let model: WorkspaceController
+    @State private var dropState = SidebarDropState()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -62,6 +63,7 @@ struct Sidebar: View {
             .padding(13)
         }
         .font(.system(size: 13))
+        .environment(dropState)
     }
 
     private var rows: some View {

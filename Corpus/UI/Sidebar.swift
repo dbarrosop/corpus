@@ -106,7 +106,8 @@ struct Sidebar: View {
     }
 
     private func groupHeader(_ group: Workspace) -> some View {
-        HStack(spacing: 5) {
+        let active = model.session.selectedWorkspace == group.id
+        return HStack(spacing: 5) {
             Button { model.toggleGroup(group.id) } label: {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .bold))
@@ -117,16 +118,16 @@ struct Sidebar: View {
             .accessibilityLabel((group.expanded ? "Collapse " : "Expand ") + group.name)
             Button { model.select(group.id) } label: {
                 HStack {
-                    Text(group.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    Text(group.name).fontWeight(active ? .bold : .semibold).lineLimit(1)
                     Spacer()
-                    Text("\(group.tabs.count)").foregroundStyle(.secondary).monospacedDigit()
+                    Text("\(group.tabs.count)").foregroundStyle(Color.secondary).monospacedDigit()
                 }
                 .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
         .font(.system(size: 12))
-        .foregroundStyle(model.session.selectedWorkspace == group.id ? Color.primary.opacity(0.75) : Color.secondary)
+        .foregroundStyle(Color.blue.mix(with: .primary, by: active ? 0.7 : 0.4))
         .padding(.horizontal, 6)
         .padding(.top, 12).padding(.bottom, 2)
         .contentShape(Rectangle())

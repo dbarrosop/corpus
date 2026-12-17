@@ -117,7 +117,7 @@ struct Sidebar: View {
             .accessibilityLabel((group.expanded ? "Collapse " : "Expand ") + group.name)
             Button { model.select(group.id) } label: {
                 HStack {
-                    Text(group.name).fontWeight(.semibold).lineLimit(1)
+                    Text(group.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     Spacer()
                     Text("\(group.tabs.count)").foregroundStyle(.secondary).monospacedDigit()
                 }

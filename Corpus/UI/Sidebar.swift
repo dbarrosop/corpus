@@ -19,7 +19,8 @@ struct Sidebar: View {
                         VStack(spacing: 0) {
                             rows
                             Color.clear.frame(minHeight: 36, maxHeight: .infinity)
-                                .modifier(SidebarDrop(model: model, target: .workspace(model.session.selectedWorkspace)))
+                                .modifier(SidebarDrop(model: model, target: .workspace(model.session.selectedWorkspace),
+                                                      workspaceTarget: model.session.profileWorkspaces.last.map { .end($0.id) }))
                                 .accessibilityHidden(true)
                         }
                         .frame(minHeight: area.size.height, alignment: .top)
@@ -72,7 +73,7 @@ struct Sidebar: View {
 
     private var rows: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(model.session.workspaces) { group in
+            ForEach(model.session.profileWorkspaces) { group in
                 groupHeader(group)
                 if group.expanded {
                     ForEach(group.tabs) { tab in
@@ -128,7 +129,9 @@ struct Sidebar: View {
         .foregroundStyle(model.session.selectedWorkspace == group.id ? Color.primary.opacity(0.75) : Color.secondary)
         .padding(.horizontal, 6)
         .padding(.top, 12).padding(.bottom, 2)
-        .modifier(SidebarDrop(model: model, target: .workspace(group.id)))
+        .contentShape(Rectangle())
+        .draggable(WorkspaceDrag(id: group.id))
+        .modifier(SidebarDrop(model: model, target: .workspace(group.id), workspaceTarget: .header(group.id)))
         .contextMenu {
             Text("Profile: " + model.session.profile(for: group).name)
             Button("Rename Workspace…") {
@@ -136,8 +139,23 @@ struct Sidebar: View {
                     model.renameWorkspace(group.id, name: name)
                 }
             }
+            let groups = model.session.profileWorkspaces
+            if let index = groups.firstIndex(where: { $0.id == group.id }) {
+                if index > 0 {
+                    Button("Move Workspace Up") {
+                        model.moveWorkspace(group.id, relativeTo: groups[index - 1].id, after: false)
+                    }
+                }
+                if index + 1 < groups.count {
+                    Button("Move Workspace Down") {
+                        model.moveWorkspace(group.id, relativeTo: groups[index + 1].id, after: true)
+                    }
+                }
+            }
             Button("New Browser Tab") { model.select(group.id); model.newBrowser() }
             Button("New Terminal") { model.select(group.id); model.newTerminal() }
+            Divider()
+            Button("Delete Workspace…", role: .destructive) { model.deleteWorkspace(group.id) }
         }
     }
 }
@@ -224,10 +242,12 @@ private struct TabRow: View {
                 Button("Join to Right of Active Pane") { model.joinTab(tab.id, direction: .right) }
                 Button("Join Below Active Pane") { model.joinTab(tab.id, direction: .below) }
             }
-            Menu("Move to Workspace") {
-                ForEach(model.session.workspaces.filter { $0.id != group.id }) { target in
-                    Button(target.name) { model.moveTab(tab.id, to: target.id) }
-                        .disabled(model.session.profile(for: target).id != model.session.profile(for: group).id)
+            let targets = model.session.profileWorkspaces.filter { $0.id != group.id }
+            if !targets.isEmpty {
+                Menu("Move to Workspace") {
+                    ForEach(targets) { target in
+                        Button(target.name) { model.moveTab(tab.id, to: target.id) }
+                    }
                 }
             }
             Divider()

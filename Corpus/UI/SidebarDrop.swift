@@ -9,6 +9,32 @@ extension LayoutItem: Transferable {
     }
 }
 
+// A separate type lets headers distinguish reordering from appending a
+// tab or pane before SwiftUI makes the payload available on drop.
+struct WorkspaceDrag: Codable, Transferable, Sendable {
+    let id: UUID
+    static let contentType = UTType(exportedAs: "dev.corpus.browser.workspace")
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: contentType).visibility(.ownProcess)
+    }
+}
+
+enum WorkspaceDropTarget {
+    case header(UUID)
+    case end(UUID)
+
+    func position(at y: CGFloat) -> (anchor: UUID, after: Bool, guide: SidebarTarget.Guide) {
+        switch self {
+        case .header(let id):
+            // The 24pt disclosure button has 12pt of padding above it.
+            return y < 24 ? (id, false, .above) : (id, true, .below)
+        case .end(let id):
+            return (id, true, .above)
+        }
+    }
+}
+
 /// Keep hit testing and the preview in sync. The centre of a tab joins a
 /// split; its edges insert standalone tabs. Child rows are insertion points.
 enum SidebarTarget {
@@ -67,6 +93,7 @@ final class SidebarDropState {
 struct SidebarDrop: ViewModifier {
     let model: WorkspaceController
     let target: SidebarTarget
+    var workspaceTarget: WorkspaceDropTarget?
     @Environment(SidebarDropState.self) private var state
     @State private var owner = UUID()
 
@@ -117,21 +144,32 @@ struct SidebarDrop: ViewModifier {
                     }
                 }
             }
-            .onDrop(of: [LayoutItem.contentType], delegate: Receiver(model: model, target: target, state: state, owner: owner))
+            .onDrop(of: workspaceTarget == nil ? [LayoutItem.contentType] : [LayoutItem.contentType, WorkspaceDrag.contentType],
+                    delegate: Receiver(model: model, target: target, workspaceTarget: workspaceTarget, state: state, owner: owner))
             .onDisappear { state.leave(owner) }
     }
 
     private struct Receiver: DropDelegate {
         let model: WorkspaceController
         let target: SidebarTarget
+        let workspaceTarget: WorkspaceDropTarget?
         let state: SidebarDropState
         let owner: UUID
 
-        func dropEntered(info: DropInfo) { state.show(target.guide(at: info.location.y), for: owner) }
+        private func preview(_ info: DropInfo) {
+            let y = info.location.y
+            if let workspaceTarget, info.hasItemsConforming(to: [WorkspaceDrag.contentType]) {
+                state.show(workspaceTarget.position(at: y).guide, for: owner)
+            } else {
+                state.show(target.guide(at: y), for: owner)
+            }
+        }
+
+        func dropEntered(info: DropInfo) { preview(info) }
         func dropExited(info: DropInfo) { state.leave(owner) }
 
         func dropUpdated(info: DropInfo) -> DropProposal? {
-            state.show(target.guide(at: info.location.y), for: owner)
+            preview(info)
             return DropProposal(operation: .move)
         }
 
@@ -139,6 +177,18 @@ struct SidebarDrop: ViewModifier {
             // Clear before validation, asynchronous transfer or tree changes,
             // including rejected or no-op moves.
             state.end()
+            if let workspaceTarget, info.hasItemsConforming(to: [WorkspaceDrag.contentType]) {
+                let providers = info.itemProviders(for: [WorkspaceDrag.contentType])
+                guard providers.count == 1, let provider = providers.first else { return false }
+                let position = workspaceTarget.position(at: info.location.y)
+                _ = provider.loadTransferable(type: WorkspaceDrag.self) { [weak model] result in
+                    guard case .success(let item) = result else { return }
+                    Task { @MainActor in
+                        model?.moveWorkspace(item.id, relativeTo: position.anchor, after: position.after)
+                    }
+                }
+                return true
+            }
             let providers = info.itemProviders(for: [LayoutItem.contentType])
             guard providers.count == 1, let provider = providers.first else { return false }
             let destination = target.destination(at: info.location.y)

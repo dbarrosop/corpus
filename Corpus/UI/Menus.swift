@@ -29,6 +29,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(file, "New Browser Tab", "t", #selector(newBrowser))
         command(file, "New Terminal Tab", "t", #selector(newTerminal), [.command, .option])
         command(file, "New Workspace…", "", #selector(newWorkspace))
+        command(file, "Delete Workspace…", "", #selector(deleteWorkspace))
         command(file, "Open Project Folder…", "o", #selector(openProjectFolder))
         command(file, "Reveal Workspace Folder", "", #selector(revealWorkspace))
         file.addItem(.separator())
@@ -161,6 +162,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
             model.addWorkspace(name)
         }
     }
+    @objc private func deleteWorkspace() { model.deleteWorkspace(model.session.selectedWorkspace) }
     @objc private func renameTab() {
         guard let tab = model.session.tab, let name = NamePrompt.ask("Rename Tab", value: model.title(for: tab)) else { return }
         model.renameTab(tab.id, name: name)

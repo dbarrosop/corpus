@@ -47,6 +47,7 @@ final class CompactTabStrip: NSView {
     private var siblings: [UUID: CompactTabView] = [:]
     private let add = NSButton()
     private let more = NSButton()
+    private var insertionX: CGFloat? { didSet { needsDisplay = true } }
 
     init(model: WorkspaceController, field: NSTextField, progress: NSProgressIndicator) {
         self.model = model
@@ -111,6 +112,31 @@ final class CompactTabStrip: NSView {
         }
     }
 
+    // Only commit on release. Until then the cells (including the address
+    // editor) stay in place and the line previews a legal insertion point.
+    fileprivate func reorder(_ source: CompactTabView, event: NSEvent) {
+        insertionX = nil
+        let point = convert(event.locationInWindow, from: nil)
+        guard bounds.insetBy(dx: 0, dy: -12).contains(point), let id = source.id else { return }
+        let peers = subviews.compactMap { $0 as? CompactTabView }
+            .filter { !$0.isHidden && $0.pinned == source.pinned }
+            .sorted { $0.frame.minX < $1.frame.minX }
+        let after = point.x > source.frame.midX
+        let anchor = after ? peers.last { $0.frame.midX <= point.x } : peers.first { $0.frame.midX >= point.x }
+        guard let anchor, anchor !== source, let target = anchor.id else { return }
+        if event.type == .leftMouseUp {
+            model.moveTab(id, to: model.session.selectedWorkspace, relativeTo: target, after: after)
+        } else {
+            insertionX = after ? anchor.frame.maxX : anchor.frame.minX
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let insertionX else { return }
+        NSColor.controlAccentColor.setFill()
+        NSRect(x: insertionX - 1, y: 3, width: 2, height: bounds.height - 6).fill()
+    }
+
     @objc private func faviconsChanged() { needsLayout = true }
 
     @objc private func newTab() {
@@ -149,10 +175,12 @@ private final class CompactTabView: NSView {
     private let progress: NSProgressIndicator?
     private let button = NSButton()
     private let close = NSButton()
-    private var id: UUID?
+    private(set) var id: UUID?
+    private var press: NSPoint?
+    private var dragging = false
     private var title: String?
     private var symbol: String?
-    private var pinned = false
+    private(set) var pinned = false
     private weak var site: NSImage?
     private var hovered = false {
         didSet {
@@ -263,7 +291,41 @@ private final class CompactTabView: NSView {
         }
     }
 
-    override func mouseDown(with event: NSEvent) { select() }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    // Track the tab body and icon together, but leave the close button
+    // and text selection in an active address editor to AppKit.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        if hit === close || (field?.currentEditor() != nil && hit !== button) { return hit }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        press = event.locationInWindow
+        dragging = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let press, dragging || abs(event.locationInWindow.x - press.x) >= 4 else { return }
+        dragging = true
+        alphaValue = 0.55
+        (superview as? CompactTabStrip)?.reorder(self, event: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let press else { return }
+        self.press = nil
+        if dragging {
+            dragging = false
+            alphaValue = 1
+            (superview as? CompactTabStrip)?.reorder(self, event: event)
+        } else if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            if field != nil, button.frame.contains(convert(press, from: nil)) { activateIcon() }
+            else { select() }
+        }
+    }
+
     override func mouseEntered(with event: NSEvent) { hovered = true }
     override func mouseExited(with event: NSEvent) { hovered = false }
 

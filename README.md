@@ -43,11 +43,11 @@ make run
 | ⇧⌘S | Toggle sidebar |
 | ⌘C / ⌘V | Copy / paste; ⌃C remains terminal interrupt |
 
-The toolbar centers the current workspace’s tabs in one row. The selected browser tab is the address field. Long addresses are clipped to fit; ⌘L selects the full URL. Click **+** for a new browser tab or Option-click for a terminal. When tabs don’t fit, use the down arrow beside **+** to see all of them. The workspace name beside the sidebar toggle stays visible with the sidebar open or closed. Click it to switch workspaces.
+The toolbar centers the current workspace’s tabs in one row. Drag a tab left or right to the insertion line to reorder it within its pinned or unpinned group. The selected browser tab is the address field. While editing the address, drag the tab’s icon instead so you can still select text. Long addresses are clipped to fit; ⌘L selects the full URL. Click **+** for a new browser tab or Option-click for a terminal. When tabs don’t fit, use the down arrow beside **+** to see all of them. The workspace name beside the sidebar toggle stays visible with the sidebar open or closed. Click it to switch workspaces.
 
 Use the split menu at the right of the toolbar to choose **either** type in either direction. Click a pane to focus it, drag a divider to resize it, and drag the sidebar edge to change width. Right-click a tab or workspace name in the sidebar to rename it. Clearing a tab's custom name restores automatic titles. Closing a tab with its × in the sidebar or toolbar closes the entire tree. Reopening restores layout, not a closed process.
 
-Enter HTTP(S) addresses, hostnames, localhost ports or a search query. DuckDuckGo is the default. Localhost and loopback addresses default to HTTP; use an explicit scheme for other plain HTTP hosts. The profile selector at the foot of the sidebar switches to a workspace using the selected profile.
+Enter HTTP(S) addresses, hostnames, localhost ports or a search query. DuckDuckGo is the default. Localhost and loopback addresses default to HTTP; use an explicit scheme for other plain HTTP hosts. The sidebar and its **Move to Workspace** menu show only workspaces belonging to the active profile. Switch profiles at the foot of the sidebar, or use the toolbar workspace picker to switch directly across profiles.
 
 The address bar suggests up to six recently visited URLs from the current profile as you type. Use ↑/↓ then Return, or click a match to open it. Tab fills in the selected or first suggestion without navigating. Escape dismisses the list. Return without a selection still uses your typed address or search. Matching is local and disabled in private browsing.
 
@@ -62,6 +62,10 @@ The address bar suggests up to six recently visited URLs from the current profil
 - Tabs → Move Tab Up/Down, the tab context menu and ⌘K provide alternatives to dragging. The sidebar exposes selected, pinned, sleeping and split state. Splitters support accessibility increment/decrement actions. Find failures, address choices and web-process failures have accessibility announcements. The terminal exposes visible text on demand, not detached scrollback; full VoiceOver cursor tracking in interactive terminal apps isn't implemented.
 
 ## Organizing a workspace
+
+Drag a workspace heading onto the upper or lower half of another heading to move it before or after that workspace. Drop below the list to move it to the end. You can also right-click the heading and choose **Move Workspace Up** or **Move Workspace Down**. Reordering only affects the current profile.
+
+Right-click a workspace heading and choose **Delete Workspace…**, or use **File → Delete Workspace…** for the active workspace. Confirmation closes all its tabs (including pins), stops terminal shells and removes its closed-tab history. Project files and browser profiles are not deleted. If no regular workspace remains, Corpus creates a blank one.
 
 - Split tabs expand into a list of their browser and terminal panes in layout order. Click a pane to focus it, or use the chevron to collapse the list. Right-click a pane to move it to a new or existing tab or close just that pane.
 - Drag a pane or an unpinned tab onto the **centre** of another tab to split to the right of its focused pane. A highlighted outline means join. Drop above or below a child row to place it beside that pane. Reordering within a tab preserves the split sizes and directions.

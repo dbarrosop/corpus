@@ -452,10 +452,8 @@ final class WorkspaceController {
         tab.root.panes.forEach { release($0.id) }
         if session.profile(for: workspace).isPrivate {
             if workspace.tabs.isEmpty {
-                session.workspaces.remove(at: group)
-                contexts.removeValue(forKey: BrowserProfile.ephemeral.id)?.downloads.cancelAll()
-                if session.workspaces.isEmpty { session = Session() }
-                if session.selectedWorkspace == workspace.id { session.selectedWorkspace = session.workspaces[0].id }
+                removeWorkspace(at: group)
+                return
             }
         } else if !wasPopup {
             let item = ClosedTab(workspace: workspace.id, index: index, tab: tab)
@@ -509,6 +507,47 @@ final class WorkspaceController {
         group.insert(Tab(.browser(nil)))
         session.workspaces.append(group)
         select(group.id)
+    }
+
+    func moveWorkspace(_ id: UUID, relativeTo anchor: UUID, after: Bool) {
+        if session.moveWorkspace(id, relativeTo: anchor, after: after) { onUpdate?(.sidebar) }
+    }
+
+    private static func confirmDeletion(_ group: Workspace) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Delete workspace “\(group.name)”?"
+        var details = "This closes all tabs, including pinned tabs, and clears this workspace’s recently closed tabs."
+        if group.tabs.contains(where: { $0.root.panes.contains { !$0.content.isBrowser } }) {
+            details += " Terminal shells will stop. Processes in tmux can keep running after detaching."
+        }
+        if group.directory != nil { details += " Project files won’t be deleted." }
+        if group.profileID == BrowserProfile.ephemeral.id { details += " Private downloads will be cancelled." }
+        alert.informativeText = details
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Delete Workspace").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func deleteWorkspace(_ id: UUID, confirm: @MainActor (Workspace) -> Bool = WorkspaceController.confirmDeletion) {
+        // A modal alert runs a nested event loop. Don't close a new pane
+        // that wasn't present when the user was asked to confirm.
+        guard let group = session.workspaces.first(where: { $0.id == id }), confirm(group),
+              let index = session.workspaces.firstIndex(where: { $0.id == id }),
+              session.workspaces[index].paneIDs == group.paneIDs else { return }
+        removeWorkspace(at: index)
+    }
+
+    private func removeWorkspace(at index: Int) {
+        let selected = session.selectedWorkspace
+        let removed = session.removeWorkspace(at: index)
+        removed.paneIDs.forEach { release($0) }
+        if session.profile(for: removed).isPrivate,
+           !session.workspaces.contains(where: { session.profile(for: $0).isPrivate }) {
+            contexts.removeValue(forKey: BrowserProfile.ephemeral.id)?.downloads.cancelAll()
+        }
+        if removed.id == selected { showSelection() }
+        else { onUpdate?(.sidebar) }
     }
 
     func renameWorkspace(_ id: UUID, name: String) {

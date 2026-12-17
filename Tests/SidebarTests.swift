@@ -6,6 +6,140 @@ import XCTest
 @testable import Corpus
 
 final class SidebarTests: XCTestCase {
+    func testSidebarShowsOnlyActiveProfileIncludingLegacyDefault() {
+        var state = Session()
+        let legacy = state.workspace
+        let work = BrowserProfile(id: UUID(), name: "Work")
+        state.savedProfiles = [.standard, work]
+        let other = Workspace(name: "Other", profileID: work.id)
+        let personal = Workspace(name: "Personal", profileID: BrowserProfile.standard.id)
+        let hidden = Workspace(name: "Private", profileID: BrowserProfile.ephemeral.id)
+        state.workspaces += [other, personal, hidden]
+        XCTAssertEqual(state.profileWorkspaces, [legacy, personal])
+        state.selectedWorkspace = other.id
+        XCTAssertEqual(state.profileWorkspaces, [other])
+        state.selectedWorkspace = hidden.id
+        XCTAssertEqual(state.profileWorkspaces, [hidden])
+    }
+
+    @MainActor
+    func testWorkspaceMovesPreserveProfileSlotsSelectionAndLivePane() throws {
+        var state = Session()
+        let first = state.workspace
+        let work = BrowserProfile(id: UUID(), name: "Work")
+        state.savedProfiles = [.standard, work]
+        let foreign = Workspace(name: "Other", profileID: work.id)
+        let second = Workspace(name: "Second", profileID: BrowserProfile.standard.id, expanded: false)
+        let hidden = Workspace(name: "Private", profileID: BrowserProfile.ephemeral.id)
+        let last = Workspace(name: "Last")
+        state.workspaces += [foreign, second, hidden, last]
+        let model = WorkspaceController(session: state)
+        let controller = WorkspaceWindowController(model: model)
+        defer { controller.window?.orderOut(nil); model.shutdown() }
+        let picker = try XCTUnwrap(controller.window?.toolbar?.items.compactMap { $0.view as? NSPopUpButton }.first)
+        model.showSelection()
+        let browser = try XCTUnwrap(model.browser)
+        model.moveWorkspace(first.id, relativeTo: foreign.id, after: true)
+        model.moveWorkspace(hidden.id, relativeTo: first.id, after: false)
+        model.moveWorkspace(first.id, relativeTo: first.id, after: false)
+        model.moveWorkspace(last.id, relativeTo: UUID(), after: true)
+        XCTAssertEqual(model.session, state)
+        model.moveWorkspace(first.id, relativeTo: last.id, after: true)
+        XCTAssertEqual(model.session.workspaces, [second, foreign, last, hidden, first])
+        XCTAssertEqual(picker.indexOfSelectedItem, 4)
+        XCTAssertEqual(picker.titleOfSelectedItem, first.name)
+        model.moveWorkspace(last.id, relativeTo: second.id, after: false)
+        XCTAssertEqual(model.session.profileWorkspaces, [last, second, first])
+        XCTAssertEqual(model.session.selectedWorkspace, first.id)
+        XCTAssertTrue(model.browser === browser)
+        XCTAssertTrue(model.session.isValid)
+        let restored = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(model.session.snapshot))
+        XCTAssertEqual(restored.workspaces, [last, foreign, second, first])
+        XCTAssertEqual(restored.selectedWorkspace, first.id)
+        model.deleteWorkspace(first.id) { _ in true }
+        XCTAssertEqual(model.session.selectedWorkspace, second.id)
+        XCTAssertTrue(model.session.workspace.expanded)
+        XCTAssertEqual(picker.titleOfSelectedItem, second.name)
+        XCTAssertEqual(picker.numberOfItems, 4)
+    }
+
+    func testDeleteWorkspacePicksVisibleNeighbourAndNeverExposesPrivateTabs() {
+        var state = Session()
+        let first = state.workspace
+        let work = BrowserProfile(id: UUID(), name: "Work")
+        state.savedProfiles = [.standard, work]
+        let other = Workspace(name: "Work", profileID: work.id)
+        let hidden = Workspace(name: "Private", profileID: BrowserProfile.ephemeral.id)
+        let second = Workspace(name: "Second", profileID: BrowserProfile.standard.id, expanded: false)
+        state.workspaces += [hidden, other, second, Workspace(name: "Third")]
+        state.selectedWorkspace = second.id
+        _ = state.removeWorkspace(at: state.workspaceIndex)
+        XCTAssertEqual(state.workspace.name, "Third")
+        _ = state.removeWorkspace(at: state.workspaceIndex)
+        XCTAssertEqual(state.workspace, first)
+        _ = state.removeWorkspace(at: state.workspaceIndex)
+        XCTAssertEqual(state.workspace, other)
+        _ = state.removeWorkspace(at: state.workspaceIndex)
+        XCTAssertEqual(state.profile(for: state.workspace), .standard)
+        XCTAssertNotEqual(state.selectedWorkspace, first.id)
+        XCTAssertEqual(state.workspaces.first, hidden)
+        XCTAssertEqual(state.profiles, [.standard, work])
+        XCTAssertTrue(state.isValid)
+        XCTAssertTrue(state.snapshot.isValid)
+    }
+
+    @MainActor
+    func testDeleteWorkspaceReleasesOnlyItsPanesAndHistory() throws {
+        var state = Session()
+        let original = state.workspace
+        let dormant = Tab(.terminal(directory: "/tmp"))
+        let remote = Tab(.terminal(directory: "/tmp"))
+        let binding = TmuxSession(id: 1, serverPID: 20, created: 3)
+        var group = Workspace(name: "Remove")
+        group.insert(dormant)
+        group.insert(remote)
+        group.insert(Tab(.browser(nil)))
+        state.workspaces.append(group)
+        state.tmuxSessions = [dormant.focus.uuidString: binding]
+        state.sshDestinations = [remote.focus.uuidString: SSHDestination(destination: "work", port: nil)]
+        let retained = ClosedTab(workspace: original.id, index: 0, tab: Tab(.browser(nil)))
+        state.closedTabs = [retained, ClosedTab(workspace: group.id, index: 0, tab: Tab(.browser(nil)))]
+        let model = WorkspaceController(session: state)
+        defer { model.shutdown() }
+        model.showSelection()
+        let browser = try XCTUnwrap(model.browser)
+        model.select(group.id)
+        model.togglePin(try XCTUnwrap(group.selection))
+        model.split(.below, browser: true)
+        let before = model.session
+        model.deleteWorkspace(group.id) { _ in false }
+        XCTAssertEqual(model.session, before)
+        model.deleteWorkspace(group.id) { _ in model.newBrowser(); return true }
+        XCTAssertEqual(model.session.selectedWorkspace, group.id, "Don't close a pane created during confirmation")
+        model.select(original.id)
+        XCTAssertGreaterThan(model.live.count, 1)
+        model.deleteWorkspace(group.id) { _ in true }
+        XCTAssertEqual(model.session.workspaces, [original])
+        XCTAssertEqual(model.session.closedTabs, [retained])
+        XCTAssertNil(model.session.tmuxSessions?[dormant.focus.uuidString])
+        XCTAssertNil(model.session.sshDestinations?[remote.focus.uuidString])
+        XCTAssertTrue(model.browser === browser)
+        XCTAssertEqual(model.live.count, 1)
+        XCTAssertTrue(model.session.isValid)
+        model.reopen()
+        XCTAssertEqual(model.session.tab, retained.tab)
+        model.activateProfile(.ephemeral)
+        let temporary = try XCTUnwrap(model.browser?.context)
+        model.deleteWorkspace(model.session.selectedWorkspace) { _ in true }
+        XCTAssertEqual(model.session.selectedWorkspace, original.id)
+        XCTAssertFalse(model.canReopen)
+        model.activateProfile(.ephemeral)
+        XCTAssertFalse(model.browser?.context === temporary)
+        model.closeActive()
+        XCTAssertEqual(model.session.selectedWorkspace, original.id)
+        XCTAssertTrue(model.session.isValid)
+    }
+
     @MainActor
     func testOnlyCurrentDropGuideSurvivesMissingOrDelayedExits() {
         let state = SidebarDropState()
@@ -43,6 +177,24 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(child.destination(at: 6), .join(tab: tab, pane: pane, before: true))
         XCTAssertEqual(child.destination(at: 20), .join(tab: tab, pane: pane))
         XCTAssertEqual(SidebarTarget.workspace(group).destination(at: 2), .insert(workspace: group))
+
+        let header = WorkspaceDropTarget.header(group)
+        XCTAssertFalse(header.position(at: 18).after)
+        XCTAssertEqual(header.position(at: 18).guide, .above)
+        XCTAssertTrue(header.position(at: 28).after)
+        XCTAssertEqual(header.position(at: 28).guide, .below)
+        let end = WorkspaceDropTarget.end(group).position(at: 0)
+        XCTAssertEqual(end.anchor, group)
+        XCTAssertTrue(end.after)
+        XCTAssertEqual(end.guide, .above)
+        let workspace = NSItemProvider()
+        workspace.register(WorkspaceDrag(id: group))
+        XCTAssertTrue(workspace.hasItemConformingToTypeIdentifier(WorkspaceDrag.contentType.identifier))
+        XCTAssertFalse(workspace.hasItemConformingToTypeIdentifier(LayoutItem.contentType.identifier))
+        let drag: WorkspaceDrag = try await withCheckedThrowingContinuation { continuation in
+            _ = workspace.loadTransferable(type: WorkspaceDrag.self) { continuation.resume(with: $0) }
+        }
+        XCTAssertEqual(drag.id, group)
 
         for item in [LayoutItem.tab(tab), .pane(tab: tab, id: pane)] {
             let provider = NSItemProvider()

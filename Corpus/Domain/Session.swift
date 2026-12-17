@@ -9,7 +9,9 @@ struct Workspace: Identifiable, Codable, Equatable, Sendable {
     var tabs: [Tab] = []
     var selection: UUID?
 
+    var effectiveProfileID: UUID { profileID ?? BrowserProfile.standard.id }
     var selectedIndex: Int? { tabs.firstIndex { $0.id == selection } }
+    var paneIDs: [UUID] { tabs.flatMap { $0.root.panes.map(\.id) } }
 
     mutating func insert(_ tab: Tab, at index: Int? = nil) {
         let boundary = tabs.prefix(while: \.isPinned).count
@@ -54,6 +56,44 @@ struct Session: Codable, Equatable, Sendable {
     }
     var tab: Tab? { workspace.selectedIndex.map { workspace.tabs[$0] } }
     var panes: [Pane] { workspaces.flatMap { $0.tabs.flatMap { $0.root.panes } } }
+
+    // Reorder only the visible profile's slots in the shared, persisted list.
+    // Other profiles may be interleaved, including temporary private groups.
+    mutating func moveWorkspace(_ id: UUID, relativeTo anchor: UUID, after: Bool) -> Bool {
+        let active = workspace.effectiveProfileID
+        let slots = workspaces.indices.filter { workspaces[$0].effectiveProfileID == active }
+        var groups = slots.map { workspaces[$0] }
+        guard let source = groups.firstIndex(where: { $0.id == id }) else { return false }
+        let moved = groups.remove(at: source)
+        guard let target = groups.firstIndex(where: { $0.id == anchor }) else { return false }
+        let destination = target + (after ? 1 : 0)
+        guard destination != source else { return false }
+        groups.insert(moved, at: destination)
+        for (index, group) in zip(slots, groups) { workspaces[index] = group }
+        return true
+    }
+
+    mutating func removeWorkspace(at index: Int) -> Workspace {
+        let removed = workspaces.remove(at: index)
+        closedTabs?.removeAll { $0.workspace == removed.id }
+        guard selectedWorkspace == removed.id else { return removed }
+
+        // Prefer the next visible neighbour, then the previous one. Never
+        // reveal private tabs as a side effect of deleting a regular workspace.
+        let sameProfile = { (group: Workspace) in group.effectiveProfileID == removed.effectiveProfileID }
+        let next = workspaces[index...].first(where: sameProfile)
+            ?? workspaces[..<index].last(where: sameProfile)
+            ?? workspaces.first { !profile(for: $0).isPrivate }
+        if let next {
+            selectedWorkspace = next.id
+            workspace.expanded = true
+        } else {
+            let blank = Session().workspace
+            workspaces.append(blank)
+            selectedWorkspace = blank.id
+        }
+        return removed
+    }
 
     mutating func startBlank() {
         workspace.expanded = true

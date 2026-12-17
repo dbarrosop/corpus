@@ -111,6 +111,74 @@ final class CompactNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testToolbarDragPreservesSelectionAndAddressDraft() async throws {
+        var state = Session()
+        let first = try XCTUnwrap(state.tab?.id)
+        state.workspace.insert(Tab(.browser(nil)))
+        let middle = try XCTUnwrap(state.tab?.id)
+        state.workspace.insert(Tab(.browser(nil)))
+        let last = try XCTUnwrap(state.tab?.id)
+        state.workspace.selection = middle
+        let model = WorkspaceController(session: state)
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let strip = try XCTUnwrap(window.toolbar?.items.compactMap { $0.view as? CompactTabStrip }.first)
+        defer { window.orderOut(nil); model.shutdown() }
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        model.renameTab(first, name: "First")
+        model.renameTab(last, name: "Last")
+        window.layoutIfNeeded()
+        controller.focusAddress()
+        strip.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("draft", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        let source = try XCTUnwrap(buttons.first { $0.toolTip == "First" })
+        let target = try XCTUnwrap(buttons.first { $0.toolTip == "Last" })
+        func mouse(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        // A hosted test needn't be the foreground app. Deliver the sequence
+        // to the actual hit view without activating or moving the mouse.
+        let container = try XCTUnwrap(strip.superview)
+        func drag(_ button: NSButton, over target: NSButton) throws {
+            let start = button.convert(NSPoint(x: 12, y: 12), to: nil)
+            let right = button.convert(NSPoint.zero, to: strip).x < target.convert(NSPoint.zero, to: strip).x
+            let end = target.convert(NSPoint(x: right ? target.bounds.maxX - 10 : 10, y: 12), to: nil)
+            let hit = try XCTUnwrap(strip.hitTest(container.convert(start, from: nil)))
+            XCTAssertTrue(hit === button.superview)
+            guard hit === button.superview else { return }
+            hit.mouseDown(with: try mouse(.leftMouseDown, start))
+            hit.mouseDragged(with: try mouse(.leftMouseDragged, end))
+            hit.mouseUp(with: try mouse(.leftMouseUp, end))
+            strip.layoutSubtreeIfNeeded()
+        }
+        try drag(source, over: target)
+        XCTAssertEqual(model.session.workspace.tabs.map(\.id), [middle, last, first])
+        XCTAssertEqual(model.session.tab?.id, middle)
+        let field = try XCTUnwrap(editor.delegate as? NSTextField)
+        let icon = try XCTUnwrap(buttons.first { $0.superview === field.superview && $0.toolTip != "Close Tab" })
+        let close = try XCTUnwrap(buttons.first { $0.superview === field.superview && $0.toolTip == "Close Tab" })
+        XCTAssertTrue(strip.hitTest(close.convert(NSPoint(x: 10, y: 10), to: container)) === close)
+        XCTAssertFalse(strip.hitTest(field.convert(NSPoint(x: 12, y: 8), to: container)) === field.superview)
+        try drag(icon, over: source)
+        XCTAssertEqual(model.session.workspace.tabs.map(\.id), [last, first, middle])
+        model.togglePin(first)
+        strip.layoutSubtreeIfNeeded()
+        try drag(source, over: target)
+        XCTAssertEqual(model.session.workspace.tabs.map(\.id), [first, last, middle])
+        try drag(icon, over: source)
+        XCTAssertEqual(model.session.workspace.tabs.map(\.id), [first, middle, last])
+        XCTAssertEqual(model.session.tab?.id, middle)
+        XCTAssertEqual(model.live.count, 1)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(editor.string, "draft")
+    }
+
+    @MainActor
     func testCompactTabsFollowSelectionAndEdits() async throws {
         var session = Session()
         let first = try XCTUnwrap(session.tab?.id)

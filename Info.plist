@@ -12,6 +12,14 @@
             <key>UTTypeDescription</key>
             <string>Corpus Tab or Pane</string>
         </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>dev.corpus.browser.workspace</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+            <key>UTTypeDescription</key>
+            <string>Corpus Workspace</string>
+        </dict>
     </array>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>

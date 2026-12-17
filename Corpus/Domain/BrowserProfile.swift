@@ -24,9 +24,14 @@ extension Session {
     var profiles: [BrowserProfile] { savedProfiles ?? [.standard] }
 
     func profile(for group: Workspace) -> BrowserProfile {
-        let id = group.profileID ?? BrowserProfile.standard.id
+        let id = group.effectiveProfileID
         if id == BrowserProfile.ephemeral.id { return .ephemeral }
         return profiles.first { $0.id == id } ?? .standard
+    }
+
+    var profileWorkspaces: [Workspace] {
+        let active = workspace.effectiveProfileID
+        return workspaces.filter { $0.effectiveProfileID == active }
     }
 
     var snapshot: Session {

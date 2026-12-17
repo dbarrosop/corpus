@@ -27,28 +27,61 @@ struct Tmux: Sendable {
         return nil
     }()
 
-    /// One metadata-only query for all live terminals. Checkpoints run on the
-    /// store writer; even a wedged tmux server must not hold up the final flush.
     func clients() -> [String: TmuxSession] {
+        Self.parseClients(listClients(format: "#{client_tty} #{session_id} #{pid} #{session_created}"))
+    }
+
+    // Don't launch a subprocess for ordinary shells. On reattachment the
+    // foreground group can be led by the shell that waits for tmux to exit.
+    private static func containsTmux(_ group: pid_t) -> Bool {
+        guard group > 0 else { return false }
+        var pids = [pid_t](repeating: 0, count: 16)
+        let count = proc_listpgrppids(group, &pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        guard count > 0 else { return false }
+        return pids.prefix(Int(count)).contains { pid in
+            var name = [UInt8](repeating: 0, count: 64)
+            let size = proc_name(pid, &name, UInt32(name.count))
+            return size == 4 && name.prefix(4).elementsEqual("tmux".utf8)
+        }
+    }
+
+    // Display text is deliberately separate from the numeric restore query.
+    // Ask once for all clients, never for a pane's command or screen contents.
+    func titles(foregroundGroups: [pid_t]) -> [String: String] {
+        guard foregroundGroups.contains(where: Self.containsTmux) else { return [:] }
+        let output = listClients(format: "#{client_tty}\t#{=96:session_name}\t#{=96:window_name}")
+        var result: [String: String] = [:]
+        for line in output.split(separator: "\n") {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard fields.count == 3, fields[0].hasPrefix("/dev/") else { continue }
+            let names = fields.dropFirst().map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let title = names.filter { !$0.isEmpty }.joined(separator: " · ")
+            if !title.isEmpty { result[String(fields[0])] = title }
+        }
+        return result
+    }
+
+    /// Checkpoints run on the store writer; even a wedged tmux server must
+    /// not hold up the final flush.
+    private func listClients(format: String) -> String {
         let process = Process()
         process.executableURL = executable
-        process.arguments = ["-N", "-L", socketName, "list-clients", "-F",
-                             "#{client_tty} #{session_id} #{pid} #{session_created}"]
+        process.arguments = ["-N", "-L", socketName, "list-clients", "-F", format]
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         let pipe = Pipe()
         process.standardOutput = pipe
         let done = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in done.signal() }
-        do { try process.run() } catch { return [:] }
+        do { try process.run() } catch { return "" }
         // Stay below the 350 ms checkpoint interval so a hung server
         // cannot build up a backlog of probes during continuous edits.
         guard done.wait(timeout: .now() + .milliseconds(250)) == .success else {
             process.terminate()
-            return [:]
+            return ""
         }
-        guard process.terminationStatus == 0, let data = try? pipe.fileHandleForReading.readToEnd() else { return [:] }
-        return Self.parseClients(String(decoding: data, as: UTF8.self))
+        guard process.terminationStatus == 0, let data = try? pipe.fileHandleForReading.readToEnd() else { return "" }
+        return String(decoding: data, as: UTF8.self)
     }
 
     static func parseClients(_ output: String) -> [String: TmuxSession] {

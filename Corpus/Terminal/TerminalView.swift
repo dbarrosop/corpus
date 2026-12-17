@@ -115,11 +115,16 @@ final class TerminalView: NSView {
         return String(bytes: UnsafeRawBufferPointer(start: bytes, count: Int(name.len)), encoding: .utf8)
     }
 
+    var foregroundGroup: pid_t? {
+        guard let surface, !ghostty_surface_process_exited(surface) else { return nil }
+        return pid_t(exactly: ghostty_surface_foreground_pid(surface))
+    }
+
     // A confirmed reconnect runs ssh directly, including when it was given
     // our fixed remote tmux command. Other SSH clients are identified by PID.
     var sshProcess: (destination: SSHDestination?, pid: pid_t)? {
-        guard let surface, !ghostty_surface_process_exited(surface) else { return nil }
-        return (launchedSSH, pid_t(exactly: ghostty_surface_foreground_pid(surface)) ?? 0)
+        guard let foregroundGroup else { return nil }
+        return (launchedSSH, foregroundGroup)
     }
 
     var needsConfirmation: Bool {

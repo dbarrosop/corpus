@@ -10,6 +10,8 @@ final class WorkspaceController {
         didSet { scheduleSave() }
     }
     private var titles: [UUID: String] = [:]
+    private var tmuxTitles: [UUID: String] = [:]
+    @ObservationIgnored private var tmuxTitleTask: Task<Void, Never>?
     private var completed: [UUID: Int16] = [:]
 
     func completion(in tab: Tab) -> Int16? {
@@ -129,7 +131,7 @@ final class WorkspaceController {
     var canReopen: Bool { session.closedTabs?.isEmpty == false }
 
     func title(for tab: Tab) -> String {
-        if let name = tab.name ?? titles[tab.focus] ?? tab.current.title { return name }
+        if let name = tab.name ?? tmuxTitles[tab.focus] ?? titles[tab.focus] ?? tab.current.title { return name }
         switch tab.current.content {
         case .browser(let url): return url?.host ?? "New Tab"
         case .terminal: return "Terminal"
@@ -137,7 +139,7 @@ final class WorkspaceController {
     }
 
     func paneTitle(_ pane: Pane) -> String {
-        if let title = titles[pane.id] ?? pane.title { return title }
+        if let title = tmuxTitles[pane.id] ?? titles[pane.id] ?? pane.title { return title }
         switch pane.content {
         case .browser(let url): return url?.host ?? "New Tab"
         case .terminal(let path):
@@ -233,6 +235,7 @@ final class WorkspaceController {
             let saved = settings.restoreTmux && !profile.isPrivate ? session.tmuxSessions?[id.uuidString] : nil
             let ssh = settings.restoreSSH && !profile.isPrivate ? session.sshDestinations?[id.uuidString] : nil
             let terminal = TerminalView(directory: directory, reattach: saved, tmux: tmux, ssh: ssh)
+            if !profile.isPrivate { monitorTmuxTitles() }
             terminal.onFocus = { [weak self] in self?.focus(id) }
             terminal.onTitle = { [weak self] title in
                 self?.setTitle(title, for: id)
@@ -476,6 +479,7 @@ final class WorkspaceController {
         sleeping[id] = nil
         live.removeValue(forKey: id)?.close()
         titles[id] = nil
+        tmuxTitles[id] = nil
         completed[id] = nil
     }
 
@@ -581,6 +585,36 @@ final class WorkspaceController {
         store?.schedule(session, prepare: prepareCheckpoint()) { [weak self] error in self?.onSaveError?(error) }
     }
 
+    private var regularTerminals: [UUID: TerminalView] {
+        let excluded = Set(session.workspaces.filter { $0.profileID == BrowserProfile.ephemeral.id }.flatMap(\.paneIDs))
+        var terminals: [UUID: TerminalView] = [:]
+        for (id, pane) in live where !excluded.contains(id) {
+            if case .terminal(let terminal) = pane { terminals[id] = terminal }
+        }
+        return terminals
+    }
+
+    // A client can switch sessions or windows without sending an OSC title.
+    // Keep a single refresh loop independent of saving and restoration.
+    private func monitorTmuxTitles() {
+        guard let tmux, tmuxTitleTask == nil else { return }
+        tmuxTitleTask = Task { [weak self] in
+            defer { self?.tmuxTitleTask = nil }
+            while let panes = self?.regularTerminals, !panes.isEmpty {
+                let groups = panes.values.compactMap(\.foregroundGroup)
+                let names = await Task.detached(priority: .utility) { tmux.titles(foregroundGroups: groups) }.value
+                guard !Task.isCancelled else { return }
+                // A pane closed during the query no longer has a TTY.
+                let current = panes.compactMapValues { $0.ttyName.flatMap { names[$0] } }
+                if self?.tmuxTitles != current {
+                    self?.tmuxTitles = current
+                    self?.onUpdate?(.status)
+                }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+    }
+
     // Only read Ghostty on the main actor. Resolve all live TTYs together on
     // the writer, keeping the previous bindings of not-yet-opened tabs.
     private func prepareCheckpoint() -> @Sendable (Session) -> Session {
@@ -588,10 +622,7 @@ final class WorkspaceController {
         let rememberSSH = settings.restoreSSH
         var terminals: [String: (tty: String?, ssh: (destination: SSHDestination?, pid: pid_t)?)] = [:]
         if server != nil || rememberSSH {
-            let excluded = Set(session.workspaces.filter { $0.profileID == BrowserProfile.ephemeral.id }
-                .flatMap { $0.tabs }.flatMap { $0.root.panes }.map(\.id))
-            for (id, pane) in live where !excluded.contains(id) {
-                guard case .terminal(let terminal) = pane, terminal.pendingSSH == nil else { continue }
+            for (id, terminal) in regularTerminals where terminal.pendingSSH == nil {
                 let tty = server == nil ? nil : terminal.ttyName
                 terminals[id.uuidString] = (tty, rememberSSH ? terminal.sshProcess : nil)
             }
@@ -622,6 +653,7 @@ final class WorkspaceController {
     func shutdown() {
         pressure?.cancel()
         trimTask?.cancel()
+        tmuxTitleTask?.cancel()
         sleeping.removeAll()
         saveTask?.cancel()
         for context in contexts.values { context.downloads.cancelAll() }

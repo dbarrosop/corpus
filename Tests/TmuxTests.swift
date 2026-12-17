@@ -131,6 +131,76 @@ final class TmuxTests: XCTestCase {
     }
 
     @MainActor
+    func testTmuxCanSendTitlesThroughTheTerminalWithoutClientDiscovery() async throws {
+        let server = try TestServer()
+        let session = try server.start("remote")
+        defer { _ = try? server.run("kill-server") }
+        try server.run("set", "-as", "terminal-features", ",xterm-ghostty:title")
+        try server.run("set", "-g", "set-titles", "on")
+        try server.run("set", "-g", "set-titles-string", "#S · #W")
+        try server.run("rename-window", "editor")
+
+        // Only use the terminal stream, as with tmux on the other end of SSH.
+        let terminal = TerminalView(directory: "/tmp", reattach: session, tmux: server.tmux)
+        defer { terminal.close() }
+        var title: String?
+        terminal.onTitle = { title = $0 }
+        for _ in 0..<100 where title != "remote · editor" {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(title, "remote · editor")
+    }
+
+    @MainActor
+    func testLiveTitlesFollowTmuxWithoutReplacingManualNamesOrSavingLabels() async throws {
+        let server = try TestServer()
+        let original = try server.start("first session")
+        defer { _ = try? server.run("kill-server") }
+        let other = try server.start("other")
+        try server.run("rename-window", "-t", "$\(original.id):", "editor")
+        try server.run("rename-window", "-t", "$\(other.id):", "build logs")
+        var state = Session()
+        let tab = Tab(.terminal(directory: "/tmp"))
+        state.workspace.insert(tab)
+        state.tmuxSessions = [tab.focus.uuidString: original]
+        let model = WorkspaceController(session: state, tmux: server.tmux)
+        defer { model.shutdown() }
+        model.settings.restoreTmux = true
+        model.showSelection()
+        model.settings.restoreTmux = false
+        let terminal = try XCTUnwrap(model.terminal)
+        func expectTitle(_ title: String) async throws {
+            for _ in 0..<80 where model.paneTitle(tab.current) != title {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertEqual(model.paneTitle(tab.current), title)
+        }
+
+        try await expectTitle("first session · editor")
+        XCTAssertEqual(model.title(for: tab), "first session · editor")
+        let tty = try XCTUnwrap(terminal.ttyName)
+        model.renameTab(tab.id, name: "My label")
+        try server.run("switch-client", "-c", tty, "-t", "$\(other.id)")
+        try await expectTitle("other · build logs")
+        XCTAssertEqual(model.title(for: try XCTUnwrap(model.session.tab)), "My label")
+        model.renameTab(tab.id, name: "")
+        model.newBrowser()
+        try server.run("rename-session", "-t", "$\(other.id)", "renamed 'session'")
+        try server.run("new-window", "-t", "$\(other.id):", "-n", "tests", "/bin/cat")
+        try await expectTitle("renamed 'session' · tests")
+        XCTAssertEqual(model.title(for: tab), "renamed 'session' · tests")
+        let saved = try JSONEncoder().encode(model.session.snapshot)
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("renamed 'session'"))
+
+        try server.run("detach-client", "-t", tty)
+        for _ in 0..<80 where model.title(for: tab) == "renamed 'session' · tests" {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        terminal.onTitle?("Local shell")
+        XCTAssertEqual(model.title(for: tab), "Local shell")
+    }
+
+    @MainActor
     func testRestoreCurrentSessionAfterSwitchAndRelaunch() async throws {
         let server = try TestServer()
         let tmux = server.tmux

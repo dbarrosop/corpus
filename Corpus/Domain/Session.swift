@@ -109,6 +109,21 @@ struct Session: Codable, Equatable, Sendable {
         return nil
     }
 
+    func pane(_ id: UUID) -> Pane? {
+        guard let (group, tab) = location(of: id) else { return nil }
+        return workspaces[group].tabs[tab].root.pane(id)
+    }
+
+    mutating func update(_ id: UUID, title: String?) {
+        guard let (group, tab) = location(of: id) else { return }
+        let root = workspaces[group].tabs[tab].root
+        workspaces[group].tabs[tab].root = root.replacing(id) { pane in
+            var updated = pane
+            updated.title = title
+            return .leaf(updated)
+        } ?? root
+    }
+
     mutating func update(_ id: UUID, content: PaneContent) {
         guard let (group, tab) = location(of: id) else { return }
         let root = workspaces[group].tabs[tab].root

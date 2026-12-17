@@ -53,7 +53,16 @@ private extension LayoutNode {
     var sanitized: LayoutNode {
         switch self {
         case .leaf(var pane):
-            if case let .browser(url) = pane.content { pane.content = .browser(url?.restorationAddress) }
+            if case let .browser(url) = pane.content {
+                let address = url?.restorationAddress
+                // Titles of searches, one-time links and app states (query,
+                // fragment or sensitive path) can carry private text. Keep a
+                // title only when its address survives sanitizing unchanged.
+                if address != url { pane.title = nil }
+                pane.content = .browser(address)
+            } else {
+                pane.title = nil
+            }
             return .leaf(pane)
         case let .split(id, direction, fraction, first, second):
             return .split(id: id, direction: direction, fraction: fraction, first: first.sanitized, second: second.sanitized)

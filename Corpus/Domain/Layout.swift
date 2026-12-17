@@ -13,6 +13,9 @@ enum PaneContent: Codable, Equatable, Sendable {
 struct Pane: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     var content: PaneContent
+    /// The last page title, so restored and hibernated browser tabs show a
+    /// meaningful name before (or without) loading. Absent in older sessions.
+    var title: String?
 
     init(_ content: PaneContent) {
         id = UUID()

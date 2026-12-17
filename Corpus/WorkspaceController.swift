@@ -127,7 +127,7 @@ final class WorkspaceController {
     var canReopen: Bool { session.closedTabs?.isEmpty == false }
 
     func title(for tab: Tab) -> String {
-        if let name = tab.name ?? titles[tab.focus] { return name }
+        if let name = tab.name ?? titles[tab.focus] ?? tab.current.title { return name }
         switch tab.current.content {
         case .browser(let url): return url?.host ?? "New Tab"
         case .terminal: return "Terminal"
@@ -135,7 +135,7 @@ final class WorkspaceController {
     }
 
     func paneTitle(_ pane: Pane) -> String {
-        if let title = titles[pane.id] { return title }
+        if let title = titles[pane.id] ?? pane.title { return title }
         switch pane.content {
         case .browser(let url): return url?.host ?? "New Tab"
         case .terminal(let path):
@@ -218,7 +218,7 @@ final class WorkspaceController {
             var lastURL = url
             browser.onChange = { [weak self, weak browser] in
                 guard let self, let browser else { return }
-                self.setTitle(browser.title, for: id)
+                self.setTitle(browser.title, for: id, persist: browser.webView.title?.isEmpty == false)
                 if let url = browser.webView.url ?? browser.requestedURL, url != lastURL, url.isWebAddress {
                     lastURL = url
                     self.session.update(id, content: .browser(url))
@@ -251,9 +251,14 @@ final class WorkspaceController {
         }
     }
 
-    private func setTitle(_ title: String, for id: UUID) {
+    private func setTitle(_ title: String, for id: UUID, persist: Bool = false) {
         let text = String(title.prefix(256)).trimmingCharacters(in: .whitespacesAndNewlines)
         let value = text.isEmpty ? nil : text
+        // Browser titles are saved with the session. Terminal titles describe
+        // a process that won't exist after a restart, so they stay in memory.
+        if persist, let value, session.pane(id)?.title != value {
+            session.update(id, title: value)
+        }
         if titles[id] != value {
             titles[id] = value
             // The compact strip also shows titles from inactive tabs.

@@ -1,8 +1,50 @@
+import SwiftUI
 import WebKit
 import XCTest
 @testable import Corpus
 
 final class DeveloperTests: XCTestCase {
+    @MainActor
+    func testNetworkLogBoundariesAndHAR() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/path?key=hidden#token"))
+        let safe = try XCTUnwrap(NetworkEntry.sanitized(url))
+        XCTAssertEqual(safe.absoluteString, "https://example.org/path")
+        XCTAssertNil(NetworkEntry.sanitized(URL(string: "https://user:pass@example.org/")))
+        XCTAssertNil(NetworkEntry.sanitized(URL(string: "data:text/plain,hidden")))
+        let fields = NetworkEntry.headers(["Set-Cookie": "hidden", "Authorization": "hidden", "Cookie": "hidden",
+                                           "X-API-Key": "hidden", "Content-Type": "application/json"])
+        XCTAssertEqual(fields, ["content-type": "application/json"])
+        let browser = BrowserSession(url: nil)
+        let log = NetworkRecorder(browser: browser)
+        defer { log.close(); browser.close() }
+        let sample = try JSONDecoder().decode(ResourceSample.self, from: Data("""
+            {"url":"\(url.absoluteString)","type":"fetch","start":1000,"duration":2,"status":401,"transfer":123}
+            """.utf8))
+        log.receive(Array(repeating: sample, count: NetworkRecorder.capacity + 4))
+        XCTAssertEqual(log.entries.count, NetworkRecorder.capacity)
+        XCTAssertEqual(Set(log.entries.map(\.id)).count, NetworkRecorder.capacity)
+        var row = try XCTUnwrap(log.entries.last)
+        row.payload = "hidden input"
+        row.preview = "hidden response"
+        row.requestHeaders = ["authorization": "hidden"]
+        row.responseHeaders = fields
+        XCTAssertTrue(row.matches("401 example", kind: "Fetch/XHR", errorsOnly: true))
+        XCTAssertFalse(row.matches("hidden", kind: "All", errorsOnly: false))
+        XCTAssertFalse(row.matches("", kind: "Doc", errorsOnly: false))
+        let data = try NetworkArchive.data([row])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("hidden"))
+        let archive = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
+        XCTAssertEqual(archive["log"]?["version"] as? String, "1.2")
+        let entries = try XCTUnwrap(archive["log"]?["entries"] as? [[String: Any]])
+        let request = try XCTUnwrap(entries.first?["request"] as? [String: Any])
+        XCTAssertEqual(request["url"] as? String, safe.absoluteString)
+        let response = try XCTUnwrap(entries.first?["response"] as? [String: Any])
+        XCTAssertEqual(response["status"] as? Int, 401)
+        XCTAssertEqual(response["_transferSize"] as? Int, 123)
+        XCTAssertEqual(RequestDetails.format("plain text"), "plain text")
+        XCTAssertTrue(RequestDetails.format(#"{"number":42}"#).contains("\n"))
+    }
+
     @MainActor
     func testPaletteSwitchAndDispatch() async throws {
         let model = WorkspaceController(session: Session())
@@ -76,9 +118,24 @@ final class DeveloperTests: XCTestCase {
         XCTAssertTrue(tools.isVisible)
         for _ in 0..<100 where !tools.text.contains("Tools") { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(tools.text.contains("DOM elements"))
-        tools.show(.resources)
-        for _ in 0..<100 where !tools.text.contains("Resource Timing") { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(tools.text.contains("Resource Timing"))
+        controller.showNetwork()
+        XCTAssertTrue(controller.developerPanel === tools)
+        XCTAssertEqual(tools.section, .network)
+        XCTAssertTrue(model.browser?.network === tools.network)
+        tools.contentView?.layoutSubtreeIfNeeded()
+        let network = try XCTUnwrap(tools.contentView?.subviews.first { $0 is NSHostingView<NetworkView> })
+        XCTAssertGreaterThan(network.frame.height, 200)
+        XCTAssertGreaterThan(network.frame.width, 600)
+        tools.show(.elements)
+        tools.elements.selector = "p"
+        tools.elements.refresh()
+        for _ in 0..<100 where tools.elements.markup.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(tools.elements.markup, "<p>Hi</p>")
+        XCTAssertTrue(tools.elements.styles.contains("display: block"))
+        tools.elements.selector = "["
+        tools.elements.refresh()
+        for _ in 0..<100 where !tools.elements.summary.contains("selector") { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(tools.elements.summary.contains("selector"))
         tools.show(.console)
         tools.contentView?.layoutSubtreeIfNeeded()
         let stack = try XCTUnwrap(tools.contentView as? NSStackView)
@@ -93,10 +150,23 @@ final class DeveloperTests: XCTestCase {
         run.performClick(nil)
         for _ in 0..<100 where !tools.text.contains("42") { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(tools.text.contains("42"))
+        tools.captureConsole(true)
+        _ = try await view.evaluateJavaScript("console.warn('fixture log', 42); void 0")
+        for _ in 0..<100 where !tools.text.contains("fixture log") { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(tools.text.contains("[warn] fixture log 42"))
+        let field = try XCTUnwrap(editor.currentEditor() as? NSTextView)
+        field.doCommand(by: #selector(NSResponder.moveUp(_:)))
+        XCTAssertEqual(field.string, "window.example + 1")
         view.loadHTMLString("<title>Next</title>", baseURL: nil)
-        for _ in 0..<100 where tools.isVisible { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertFalse(tools.isVisible)
+        for _ in 0..<100 where view.isLoading || view.title != "Next" { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(tools.isVisible)
         XCTAssertTrue(tools.text.isEmpty)
+        XCTAssertEqual(editor.stringValue, "")
+        XCTAssertTrue(tools.elements.rows.isEmpty)
+        let previous = try XCTUnwrap(model.browser)
+        model.newBrowser()
+        XCTAssertFalse(tools.isVisible)
+        XCTAssertNil(previous.network)
         XCTAssertNil(controller.developerPanel)
     }
 }

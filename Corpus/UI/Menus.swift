@@ -64,6 +64,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
 
         let develop = submenu("Develop")
         command(develop, "Developer Tools…", "j", #selector(showDeveloperTools), [.command, .shift])
+        command(develop, "Show Network…", "e", #selector(showNetwork), [.command, .shift])
         command(develop, "Reload from Origin", "r", #selector(reloadOrigin), [.command, .option])
         command(develop, "Allow Web Inspector for This Page", "i", #selector(toggleInspection), [.command, .option])
         command(develop, "View Page DOM", "u", #selector(showDOM), [.command, .option])
@@ -123,7 +124,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
             return model.browser != nil
         case #selector(toggleBookmark): return model.browser?.webView.url?.isWebAddress == true && !model.profile.isPrivate
         case #selector(reload), #selector(findInPage), #selector(findNext), #selector(findPrevious),
-             #selector(showDOM), #selector(showDeveloperTools), #selector(reloadOrigin): return model.browser != nil
+             #selector(showDOM), #selector(showDeveloperTools), #selector(showNetwork), #selector(reloadOrigin): return model.browser != nil
         case #selector(moveUpInSidebar): return model.neighboringTab(-1) != nil
         case #selector(moveDownInSidebar): return model.neighboringTab(1) != nil
         case #selector(numberedTab(_:)): return model.session.workspace.tabs.indices.contains(item.tag)

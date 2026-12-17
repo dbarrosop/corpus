@@ -22,6 +22,8 @@ targets:
     sources:
       - Corpus
       - Shared
+      - path: Inspector/NetworkProbe.js
+        buildPhase: resources
       - path: .build/ghostty-src/zig-out/share/ghostty
         type: folder
         buildPhase: resources

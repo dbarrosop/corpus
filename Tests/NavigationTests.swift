@@ -15,12 +15,20 @@ final class NavigationTests: XCTestCase {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
                 let request = String(decoding: data ?? Data(), as: UTF8.self)
                 let download = request.hasPrefix("GET /download ")
-                let disposition = download ? "Content-Disposition: attachment; filename=sample.txt\r\n" : ""
+                let cors = request.hasPrefix("GET /cors ")
+                let disposition = download ? "Content-Disposition: attachment; filename=sample.txt\r\n" : cors ? "Access-Control-Allow-Origin: *\r\n" : ""
                 let script = request.hasPrefix("GET /asset ")
                 let challenge = request.hasPrefix("GET /auth ")
-                let type = script ? "application/javascript" : "text/html"
-                let status = challenge ? "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Local fixture\"" : "200 OK"
-                let body = script ? "window.assetLoaded = true;" : download ? "file payload" : "<title>Local page</title><p>Corpus</p>"
+                let api = request.hasPrefix("POST /api")
+                let missing = request.hasPrefix("GET /missing")
+                let type = api ? "application/json" : script ? "application/javascript" : "text/html"
+                let status = challenge ? "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Local fixture\"" : missing ? "404 Not Found" : "200 OK"
+                let body: String
+                if api { body = #"{"result":42}"# }
+                else if script { body = "window.assetLoaded = true;" }
+                else if download { body = "file payload" }
+                else if request.hasPrefix("GET /early ") { body = "<script>fetch('/startup')</script><title>Early</title>" }
+                else { body = "<title>Local page</title><p>Corpus</p>" }
                 let headers = "HTTP/1.1 \(status)\r\n\(disposition)Content-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data((headers + body).utf8), completion: .contentProcessed { _ in
                     connection.cancel()
@@ -36,6 +44,125 @@ final class NavigationTests: XCTestCase {
         let port = try XCTUnwrap(listener.port?.rawValue)
         guard port != 0 else { throw URLError(.cannotConnectToHost) }
         return (listener, port)
+    }
+
+    @MainActor
+    func testLiveNetworkCaptureAndCleanup() async throws {
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        let browser = try XCTUnwrap(model.browser)
+        let view = browser.webView
+        controller.showNetwork()
+        let tools = try XCTUnwrap(controller.developerPanel)
+        let log = tools.network
+        defer { tools.close(); window.orderOut(nil); model.shutdown() }
+        func wait(_ condition: () -> Bool, line: UInt = #line) async throws {
+            for _ in 0..<150 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail(log.notice ?? "Network recorder did not receive expected events", line: line)
+        }
+        let root = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
+        browser.load(try XCTUnwrap(URL(string: "/first?secret=hidden", relativeTo: root)?.absoluteURL))
+        try await waitFor(view, path: "/first")
+        try await wait { log.entries.first?.timing != nil }
+        let doc = try XCTUnwrap(log.entries.first)
+        XCTAssertEqual(doc.status, 200)
+        XCTAssertEqual(doc.method, "GET")
+        XCTAssertEqual(doc.responseHeaders["content-type"], "text/html")
+        XCTAssertNil(doc.url.query)
+        _ = try await view.evaluateJavaScript("window.savedFetch=fetch; fetch('/plain?token=hidden'); void 0")
+        try await wait { log.entries.contains { $0.url.path == "/plain" } }
+        let passive = try XCTUnwrap(log.entries.first { $0.url.path == "/plain" })
+        XCTAssertNil(passive.url.query)
+        XCTAssertNil(passive.preview)
+        XCTAssertNil(passive.method)
+        log.captureAPI(true)
+        try await wait { log.probeStarted != nil }
+        XCTAssertTrue(passive.missingBody(response: true, apiEnabled: true).contains("predates"))
+        XCTAssertTrue(doc.missingBody(response: true, apiEnabled: true).contains("browser-managed"))
+        XCTAssertEqual(view.configuration.userContentController.userScripts.count, 1)
+        let sibling = BrowserSession(url: nil, context: browser.context)
+        XCTAssertTrue(sibling.webView.configuration.userContentController.userScripts.isEmpty)
+        sibling.close()
+        let result = try await view.callAsyncJavaScript("""
+            const response = await fetch('/api?key=hidden', {method:'POST',
+                headers:{'Content-Type':'application/json','X-Secret':'hidden'},body:'{"q":7}'});
+            const data = await response.json();
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', '/missing');
+            xhr.send();
+            return data.result;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? Int, 42)
+        try await wait {
+            log.entries.contains { $0.url.path == "/api" && $0.preview != nil && $0.timing != nil }
+                && log.entries.contains { $0.url.path == "/missing" && $0.preview != nil }
+        }
+        let api = try XCTUnwrap(log.entries.first { $0.url.path == "/api" })
+        XCTAssertEqual(api.status, 200)
+        XCTAssertEqual(api.payload, #"{"q":7}"#)
+        XCTAssertEqual(api.preview, #"{"result":42}"#)
+        XCTAssertEqual(api.requestHeaders, ["content-type": "application/json"])
+        XCTAssertNil(api.url.query)
+        XCTAssertTrue(api.matches("POST /api", kind: "Fetch/XHR", errorsOnly: false))
+        XCTAssertEqual(log.entries.filter { $0.url.path == "/api" }.count, 1)
+        XCTAssertEqual(log.entries.filter { $0.matches("", kind: "All", errorsOnly: true) }.map(\.status), [404])
+        log.record(false)
+        _ = try await view.callAsyncJavaScript("await fetch('/paused'); return true", arguments: [:], in: nil, contentWorld: .page)
+        let restored = try await view.evaluateJavaScript("fetch === savedFetch")
+        XCTAssertEqual(restored as? Bool, true)
+        log.clear()
+        log.record(true)
+        _ = try await view.callAsyncJavaScript("await fetch('/after'); return true", arguments: [:], in: nil, contentWorld: .page)
+        try await wait { log.entries.contains { $0.url.path == "/after" } }
+        XCTAssertEqual(log.entries.map(\.url.path), ["/after"])
+        log.preserveLog = true
+        browser.load(root.appendingPathComponent("next"))
+        XCTAssertTrue(tools.isVisible)
+        try await waitFor(view, path: "/next")
+        XCTAssertTrue(log.entries.contains { $0.url.path == "/after" })
+        log.preserveLog = false
+        browser.load(root.appendingPathComponent("final"))
+        try await waitFor(view, path: "/final")
+        XCTAssertEqual(log.entries.map(\.url.path), ["/final"])
+        XCTAssertNotNil(log.apiOrigin)
+        let (other, secondPort) = try await startServer()
+        defer { other.cancel() }
+        browser.load(root.appendingPathComponent("early"))
+        try await waitFor(view, path: "/early")
+        try await wait { log.entries.contains { $0.url.path == "/startup" && $0.preview != nil } }
+        let corsURL = "http://127.0.0.1:\(secondPort)/cors"
+        _ = try await view.callAsyncJavaScript("""
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api-json');
+            xhr.responseType = 'json';
+            xhr.send();
+            await fetch(url);
+            return true;
+            """, arguments: ["url": corsURL], in: nil, contentWorld: .page)
+        try await wait {
+            log.entries.contains { $0.url.path == "/api-json" && $0.preview == #"{"result":42}"# }
+                && log.entries.contains { $0.url.path == "/cors" && $0.preview != nil }
+        }
+        let cors = try XCTUnwrap(log.entries.first { $0.url.path == "/cors" })
+        XCTAssertTrue(cors.requestHeaders.isEmpty)
+        XCTAssertTrue(cors.missingBody(response: false, apiEnabled: true).contains("no payload"))
+        browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(secondPort)/another-origin")))
+        try await waitFor(view, path: "/another-origin")
+        XCTAssertNil(log.apiOrigin)
+        XCTAssertTrue(view.configuration.userContentController.userScripts.isEmpty)
+        XCTAssertTrue(controller.developerPanel === tools)
+        XCTAssertTrue(tools.isVisible)
+        tools.close()
+        XCTAssertTrue(log.entries.isEmpty)
+        XCTAssertNil(browser.network)
     }
 
     @MainActor

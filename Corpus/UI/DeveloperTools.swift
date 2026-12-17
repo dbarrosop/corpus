@@ -1,35 +1,62 @@
 import AppKit
+import SwiftUI
 import WebKit
 
-/// Diagnostics are pull-only. No injected scripts, native message handlers,
-/// private inspector selectors or persistent console history.
-final class DeveloperTools: NSPanel {
-    enum Section: Int { case overview, resources, console }
+/// Bound to one live browser pane, never to the profile's shared script controller.
+final class DeveloperTools: NSPanel, NSTextFieldDelegate {
+    enum Section: Int { case overview, elements, network, console }
+    let network: NetworkRecorder
+    let elements: ElementInspector
+    private let networkView: NSHostingView<NetworkView>
+    private let elementsView: NSHostingView<ElementsView>
+    private let scroll = NSScrollView()
+    private var history: [String] = []
+    private var position = 0
+    private var draft = ""
     private weak var browser: BrowserSession?
-    private let sections = NSSegmentedControl(labels: ["Overview", "Resources", "Console"],
+    private let sections = NSSegmentedControl(labels: ["Overview", "Elements", "Network", "Console"],
                                                trackingMode: .selectOne, target: nil, action: nil)
     private let refresh = NSButton(title: "Refresh", target: nil, action: nil)
     private let output = NSTextView()
     private let editor = NSTextField()
     private let run = NSButton(title: "Run", target: nil, action: nil)
     private let consoleRow = NSStackView()
+    private let capture = NSButton(checkboxWithTitle: "Capture Console", target: nil, action: nil)
+    private let consoleCapture = ConsoleCapture()
     private var transcript = ""
     private var request = 0
     var text: String { output.string }
 
     init(browser: BrowserSession) {
         self.browser = browser
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 820, height: 480),
+        network = NetworkRecorder(browser: browser)
+        elements = ElementInspector(browser)
+        networkView = NSHostingView(rootView: NetworkView(log: network))
+        elementsView = NSHostingView(rootView: ElementsView(inspector: elements))
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 650),
                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         title = "Developer Tools · " + (browser.webView.url?.host ?? "Page")
-        minSize = NSSize(width: 520, height: 260)
+        minSize = NSSize(width: 825, height: 490)
+        networkView.sizingOptions = []
+        elementsView.sizingOptions = []
+        network.onDocumentChange = { [weak self] in self?.resetDocument() }
+        network.onDocumentReady = { [weak self] in
+            guard let self else { return }
+            self.title = "Developer Tools · " + (self.browser?.webView.url?.host ?? "Page")
+            if self.section == .overview || self.section == .elements { self.refreshContent() }
+        }
+        network.onErrors = { [weak self] errors in
+            self?.appendConsole(errors.map { "Error: " + $0 }.joined(separator: "\n") + "\n")
+        }
         isReleasedWhenClosed = false
         sections.target = self
         sections.action = #selector(changeSection)
         refresh.target = self
         refresh.action = #selector(refreshContent)
-        let header = NSStackView(views: [sections, NSView(), refresh])
-        let scroll = NSScrollView()
+        capture.target = self
+        capture.action = #selector(toggleCapture)
+        capture.toolTip = "Wrap console methods for this document. Messages may include sensitive data."
+        let header = NSStackView(views: [sections, NSView(), capture, refresh])
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         output.isEditable = false
@@ -44,17 +71,21 @@ final class DeveloperTools: NSPanel {
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         editor.placeholderString = "JavaScript in this page — only run code you trust"
         editor.usesSingleLineMode = true
+        editor.target = self
+        editor.action = #selector(runScript)
+        editor.delegate = self
         editor.cell?.isScrollable = true
         editor.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         run.target = self
         run.action = #selector(runScript)
         consoleRow.addArrangedSubview(editor)
         consoleRow.addArrangedSubview(run)
-        let stack = NSStackView(views: [header, scroll, consoleRow])
+        let views: [NSView] = [header, scroll, networkView, elementsView, consoleRow]
+        let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
-        for view in [header, scroll, consoleRow] {
+        for view in views {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
         }
         contentView = stack
@@ -67,10 +98,17 @@ final class DeveloperTools: NSPanel {
         changeSection()
     }
 
+    var section: Section { Section(rawValue: sections.selectedSegment) ?? .overview }
+
     @objc private func changeSection() {
         request += 1
-        let console = sections.selectedSegment == Section.console.rawValue
+        let console = section == .console
         consoleRow.isHidden = !console
+        capture.isHidden = !console
+        scroll.isHidden = !console && section != .overview
+        networkView.isHidden = section != .network
+        elementsView.isHidden = section != .elements
+        refresh.isHidden = section == .network
         refresh.title = console ? "Clear" : "Refresh"
         if console {
             output.string = transcript
@@ -80,20 +118,49 @@ final class DeveloperTools: NSPanel {
     }
 
     @objc private func refreshContent() {
-        switch Section(rawValue: sections.selectedSegment) {
+        switch section {
         case .overview: evaluate(Self.overview, console: false)
-        case .resources: evaluate(Self.resources, console: false)
-        default:
-            request += 1
-            transcript = ""
-            output.string = ""
-            run.isEnabled = true
+        case .elements: elements.refresh()
+        case .network: break
+        case .console:
+            clearConsole()
+            if capture.state == .on { captureConsole(true) }
         }
+    }
+
+    @objc private func toggleCapture() {
+        captureConsole(capture.state == .on)
+    }
+
+    func captureConsole(_ enabled: Bool) {
+        capture.state = enabled ? .on : .off
+        guard enabled, let browser else { consoleCapture.stop(); return }
+        consoleCapture.start(on: browser.webView) { [weak self] text in self?.appendConsole(text) }
     }
 
     @objc private func runScript() {
         guard run.isEnabled, !editor.stringValue.isEmpty else { return }
-        evaluate(editor.stringValue, console: true)
+        let source = editor.stringValue
+        if source != history.last, source.utf8.count <= 16_384 {
+            history.append(source)
+            if history.count > 100 { history.removeFirst() }
+        }
+        position = history.count
+        draft = ""
+        editor.stringValue = ""
+        evaluate(source, console: true)
+        makeFirstResponder(editor)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard !textView.hasMarkedText(), !history.isEmpty else { return false }
+        let up = command == #selector(NSResponder.moveUp(_:))
+        guard up || command == #selector(NSResponder.moveDown(_:)) else { return false }
+        if position == history.count { draft = textView.string }
+        position = max(0, min(history.count, position + (up ? -1 : 1)))
+        textView.string = position == history.count ? draft : history[position]
+        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+        return true
     }
 
     private func evaluate(_ source: String, console: Bool) {
@@ -119,9 +186,7 @@ final class DeveloperTools: NSPanel {
             }
             if console {
                 self.run.isEnabled = true
-                self.transcript = String((self.transcript + "› " + source + "\n" + value + "\n\n").suffix(200_000))
-                self.output.string = self.transcript
-                self.output.scrollToEndOfDocument(nil)
+                self.appendConsole("› " + source + "\n" + value + "\n\n")
             } else {
                 self.output.string = String(value.prefix(500_000))
                 self.output.scrollToBeginningOfDocument(nil)
@@ -129,11 +194,35 @@ final class DeveloperTools: NSPanel {
         }
     }
 
-    override func close() {
+    private func appendConsole(_ text: String) {
+        transcript = String((transcript + text).suffix(200_000))
+        guard section == .console else { return }
+        output.string = transcript
+        output.scrollToEndOfDocument(nil)
+    }
+
+    private func clearConsole() {
         request += 1
         transcript = ""
+        history.removeAll()
+        position = 0
+        draft = ""
         output.string = ""
+        editor.abortEditing()
         editor.stringValue = ""
+        run.isEnabled = true
+    }
+
+    private func resetDocument() {
+        captureConsole(false)
+        clearConsole()
+        elements.clear()
+        title = "Developer Tools"
+    }
+
+    override func close() {
+        network.close()
+        resetDocument()
         super.close()
     }
 
@@ -157,28 +246,21 @@ final class DeveloperTools: NSPanel {
       ].join('\n');
     })()
     """#
-
-    private static let resources = #"""
-    (() => {
-      const entries = performance.getEntriesByType('resource').slice(-500);
-      const rows = entries.map(e => {
-        const url = new URL(e.name, location.href);
-        const path = /^https?:$/.test(url.protocol) ? url.origin + url.pathname : url.protocol;
-        return [e.initiatorType.padEnd(10), String(e.responseStatus || '—').padStart(6),
-                Math.round(e.duration).toString().padStart(8), String(e.transferSize || '—').padStart(10),
-                path.slice(0, 800)].join('  ');
-      });
-      return ['Resource Timing · last ' + rows.length + ' entries · unavailable or zero values shown as —',
-              '', 'Type        Status        ms       Bytes  URL', ...rows].join('\n');
-    })()
-    """#
 }
 
 extension WorkspaceWindowController {
     @objc func showDeveloperTools() {
         guard let browser = model.browser else { return }
-        if developerPanel?.isVisible != true { developerPanel = DeveloperTools(browser: browser) }
+        if developerPanel?.isVisible != true {
+            developerPanel?.close()
+            developerPanel = DeveloperTools(browser: browser)
+        }
         developerPanel?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func showNetwork() {
+        showDeveloperTools()
+        developerPanel?.show(.network)
     }
 
     @objc func reloadOrigin() { model.browser?.webView.reloadFromOrigin() }

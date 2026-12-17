@@ -80,7 +80,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         navigation.attach(to: window)
         navigation.onBookmark = { [weak self] in self?.toggleBookmark() }
         navigation.openLibrary = { [weak self] section in self?.showLibrary(section) }
-        model.onNavigation = { [weak self] in self?.closePageTools() }
+        model.onNavigation = { [weak self] in
+            guard let self else { return }
+            self.sourcePanel?.close()
+            self.sourcePanel = nil
+            // A navigation within this pane is exactly what Network needs to
+            // observe. A terminated web process has already lost its recorder.
+            if self.model.browser?.network == nil { self.closePageTools() }
+        }
         model.onDownload = { [weak self] in self?.showLibrary(.downloads, focus: false) }
         window.onPane = { [weak model] in model?.focus($0) }
         window.onInput = { [weak model] id in

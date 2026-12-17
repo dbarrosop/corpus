@@ -8,7 +8,9 @@ final class BrowserContext {
     let downloads = Downloads()
     let extensions: (any BrowserExtensions)?
     private(set) var profile: BrowserProfile
-    private let content = WKUserContentController()
+    // Per-view scripts (e.g. opt-in Network capture) must not affect other
+    // tabs or popups. Only content blocking rules are shared by the profile.
+    private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     private var installed: WKContentRuleList?
     private var initialRules: Task<WKContentRuleList, Error>?
 
@@ -38,7 +40,7 @@ final class BrowserContext {
         defer { initialRules = nil }
         let rules = try await request.value
         if profile == requested, installed == nil {
-            content.add(rules)
+            for content in controllers.allObjects { content.add(rules) }
             installed = rules
         }
     }
@@ -46,16 +48,23 @@ final class BrowserContext {
     func apply(_ value: BrowserProfile) async throws {
         guard value.id == profile.id else { return }
         let rules = value.blocking ? try await ContentBlocking.compile(value) : nil
-        if let installed { content.remove(installed) }
-        if let rules { content.add(rules) }
+        for content in controllers.allObjects {
+            if let installed { content.remove(installed) }
+            if let rules { content.add(rules) }
+        }
         installed = rules
         profile = value
     }
 
-    func configuration() -> WKWebViewConfiguration {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = store
+    func configuration(popup: WKWebViewConfiguration? = nil) -> WKWebViewConfiguration {
+        let config = popup ?? WKWebViewConfiguration()
+        let content = WKUserContentController()
+        controllers.add(content)
+        if let installed { content.add(installed) }
         config.userContentController = content
+        // Preserve WebKit's related view, data store and opener for a popup.
+        if popup != nil { return config }
+        config.websiteDataStore = store
         extensions?.configure(config)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.preferences.inactiveSchedulingPolicy = .throttle

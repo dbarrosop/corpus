@@ -5,6 +5,7 @@ import WebKit
 final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     let context: BrowserContext
+    weak var network: NetworkRecorder?
     var onVisit: ((URL) -> Void)?
     var onNavigation: (() -> Void)?
     var onPopup: ((WKWebViewConfiguration) -> WKWebView?)?
@@ -35,7 +36,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     init(url: URL?, context: BrowserContext = BrowserContext(.standard), popup: WKWebViewConfiguration? = nil) {
         self.context = context
         isPopup = popup != nil
-        webView = WKWebView(frame: .zero, configuration: popup ?? context.configuration())
+        webView = WKWebView(frame: .zero, configuration: context.configuration(popup: popup))
         super.init()
         webView.isInspectable = false
         webView.navigationDelegate = self
@@ -110,6 +111,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func close() {
+        network?.close()
         context.extensions?.closed(webView)
         observations.removeAll()
         webView.navigationDelegate = nil
@@ -151,6 +153,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
             return .cancel
         }
         if action.targetFrame?.isMainFrame == true {
+            network?.willNavigate(action.request)
             pendingGET = action.request.httpMethod == "GET" && action.request.httpBody == nil
                 && action.request.httpBodyStream == nil && action.navigationType != .formSubmitted
                 && action.navigationType != .formResubmitted
@@ -159,6 +162,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        if response.isForMainFrame { network?.response(response.response) }
         let header = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
         let attachment = header?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("attachment") == true
         if attachment || !response.canShowMIMEType {
@@ -193,17 +197,20 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         finishedGET = false
         retry.isHidden = true
+        network?.started()
         onNavigation?()
         message.isHidden = true
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         receivedInput = false
+        network?.committed()
         requestedURL = webView.url
         onChange?()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        network?.finished()
         finishedGET = pendingGET
         pendingGET = false
         if let url = webView.url, url.isWebAddress { onVisit?(url) }
@@ -211,6 +218,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        network?.close()
         finishedGET = false
         onNavigation?()
         message.stringValue = "The web process stopped. Press ⌘R to reload this page."
@@ -223,7 +231,12 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         onChange?()
     }
 
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        network?.finished(error: error)
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        network?.finished(error: error)
         let failure = error as NSError
         if failure.code == NSURLErrorCancelled || (failure.domain == "WebKitErrorDomain" && failure.code == 102) { return }
         message.stringValue = error.localizedDescription

@@ -86,7 +86,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         view.addItem(.separator())
         command(view, "Next Pane", "]", #selector(nextPane), [.command, .option])
         command(view, "Previous Pane", "[", #selector(previousPane), [.command, .option])
-        command(view, "Zoom Pane", "\r", #selector(zoomPane), [.command, .shift])
+        command(view, "Zoom Pane", "z", #selector(zoomPane), [.command, .option])
         command(view, "Rotate Split", "", #selector(rotateSplit))
         command(view, "Swap Sides", "", #selector(swapSides))
         command(view, "Balance All Splits", "", #selector(balanceSplits))

@@ -116,7 +116,7 @@ struct Sidebar: View {
             .accessibilityLabel((group.expanded ? "Collapse " : "Expand ") + group.name)
             Button { model.select(group.id) } label: {
                 HStack {
-                    Text(group.name.uppercased()).fontWeight(.semibold).tracking(0.6).lineLimit(1)
+                    Text(group.name).fontWeight(.semibold).lineLimit(1)
                     Spacer()
                     Text("\(group.tabs.count)").foregroundStyle(.secondary).monospacedDigit()
                 }
@@ -124,7 +124,7 @@ struct Sidebar: View {
             }
         }
         .buttonStyle(.plain)
-        .font(.system(size: 10.5))
+        .font(.system(size: 12))
         .foregroundStyle(model.session.selectedWorkspace == group.id ? Color.primary.opacity(0.75) : Color.secondary)
         .padding(.horizontal, 6)
         .padding(.top, 12).padding(.bottom, 2)

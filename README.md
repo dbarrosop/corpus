@@ -28,7 +28,7 @@ make run
 | ⌘, | Settings (General, Performance, Profiles and Extensions) |
 | ⌘O | Open project folder |
 | ⌥⌘[ / ⌥⌘] | Focus previous / next pane |
-| ⇧⌘Return | Zoom focused pane / restore split layout |
+| ⌥⌘Z | Zoom focused pane / restore split layout |
 | ⇧⌘J / ⇧⌘E / ⌥⌘R | Developer tools / Network / reload from origin |
 | ⌘R | Reload page, or hover over the active tab’s icon and click Reload. The same button stops a page while it loads. |
 | ⌘F / ⌘G / ⇧⌘G | Find / next / previous (Escape to dismiss) |

@@ -16,6 +16,8 @@ final class WorkspaceController {
         tab.root.panes.compactMap { completed[$0.id] }.first
     }
 
+    func completion(for pane: Pane) -> Int16? { completed[pane.id] }
+
     var terminal: TerminalView? {
         if case .terminal(let terminal) = active { return terminal }
         return nil
@@ -68,7 +70,7 @@ final class WorkspaceController {
         if let context = contexts[profile.id] { return context }
         let context = BrowserContext(profile, extensionDefaults: extensionDefaults)
         if #available(macOS 15.4, *), let host = context.extensions as? ExtensionHost {
-            host.openAccountTab = { [weak self] url in
+            host.openWebTab = { [weak self] url in
                 guard let self, self.profile.id == profile.id, self.browser != nil else { return nil }
                 self.newBrowser(url)
                 return self.browser?.webView
@@ -130,6 +132,29 @@ final class WorkspaceController {
         case .browser(let url): return url?.host ?? "New Tab"
         case .terminal: return "Terminal"
         }
+    }
+
+    func paneTitle(_ pane: Pane) -> String {
+        if let title = titles[pane.id] { return title }
+        switch pane.content {
+        case .browser(let url): return url?.host ?? "New Tab"
+        case .terminal(let path):
+            let folder = URL(fileURLWithPath: path).lastPathComponent
+            return folder.isEmpty ? "Terminal" : folder
+        }
+    }
+
+    func selectPane(_ id: UUID) {
+        guard let (group, tab) = session.location(of: id) else { return }
+        session.workspaces[group].tabs[tab].focus = id
+        select(session.workspaces[group].id, tab: session.workspaces[group].tabs[tab].id)
+    }
+
+    func togglePanes(_ id: UUID) {
+        guard let (group, index) = session.tabLocation(id) else { return }
+        let tab = session.workspaces[group].tabs[index]
+        guard tab.isSplit else { return }
+        session.workspaces[group].tabs[index].panesCollapsed = tab.showsPanes ? true : nil
     }
 
     // Lazily materialize restored or hibernated panes. Layout changes keep
@@ -308,13 +333,19 @@ final class WorkspaceController {
 
     @discardableResult
     func moveTab(_ id: UUID, to workspace: UUID, relativeTo anchor: UUID? = nil, after: Bool = false) -> Bool {
+        move(.tab(id), to: .insert(workspace: workspace, anchor: anchor, after: after))
+    }
+
+    @discardableResult
+    func move(_ item: LayoutItem, to destination: LayoutDestination) -> Bool {
         let old = session.tab?.id
-        guard session.moveTab(id, to: workspace, relativeTo: anchor, after: after) else { return false }
-        if old != session.tab?.id { showSelection() }
+        guard session.move(item, to: destination) else { return false }
+        if case .tab = item, case .insert = destination, old == session.tab?.id { return true }
+        showSelection()
         return true
     }
 
-    var hasSplit: Bool { (session.tab?.root.panes.count ?? 0) > 1 }
+    var hasSplit: Bool { session.tab?.isSplit == true }
 
     func editLayout(_ edit: LayoutNode.Edit) {
         guard hasSplit else { return }
@@ -339,20 +370,25 @@ final class WorkspaceController {
     }
 
     func detachPane() {
-        guard let tab = session.tab, hasSplit else { return }
-        session.editTab { _ = $0.removePane(tab.focus) }
-        session.workspace.insert(Tab(root: .leaf(tab.current), focus: tab.focus))
-        showSelection()
+        guard let tab = session.tab else { return }
+        detachPane(tab.focus)
     }
 
-    // Transplant the whole subtree without the close/reopen path: no
-    // process teardown, duplicate history entry or web view recreation.
+    func detachPane(_ id: UUID) {
+        guard let (group, index) = session.location(of: id) else { return }
+        let workspace = session.workspaces[group]
+        let tab = workspace.tabs[index]
+        move(.pane(tab: tab.id, id: id), to: .insert(workspace: workspace.id, anchor: tab.id, after: true))
+    }
+
+    func closeChildPane(_ id: UUID) {
+        guard let (group, index) = session.location(of: id), session.workspaces[group].tabs[index].isSplit else { return }
+        closePane(id)
+    }
+
     func joinTab(_ id: UUID, direction: SplitDirection) {
-        guard let active = session.tab, active.id != id,
-              let index = session.workspace.tabs.firstIndex(where: { $0.id == id && !$0.isPinned }) else { return }
-        let source = session.workspace.remove(at: index)
-        session.editTab { $0.attach(source.root, direction: direction, selecting: source.focus) }
-        showSelection()
+        guard let active = session.tab else { return }
+        move(.tab(id), to: .join(tab: active.id, direction: direction))
     }
 
     func resize(_ id: UUID, fraction: Double) {

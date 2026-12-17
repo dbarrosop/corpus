@@ -1,36 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
-
-private struct TabTransfer: Codable, Transferable {
-    let id: UUID
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "dev.corpus.browser.tab"))
-            .visibility(.ownProcess)
-    }
-}
-
-private struct TabDestination: ViewModifier {
-    let model: WorkspaceController
-    let workspace: UUID
-    var anchor: UUID?
-    @State private var targeted = false
-
-    func body(content: Content) -> some View {
-        content
-            .overlay {
-                if targeted {
-                    RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: 2)
-                        .allowsHitTesting(false)
-                }
-            }
-            .dropDestination(for: TabTransfer.self) { items, point in
-                guard items.count == 1, let tab = items.first else { return false }
-                let moved = model.moveTab(tab.id, to: workspace, relativeTo: anchor, after: point.y >= 16)
-                if !moved && tab.id != anchor { NSSound.beep() }
-                return moved
-            } isTargeted: { targeted = $0 }
-    }
-}
 
 struct Sidebar: View {
     let model: WorkspaceController
@@ -39,26 +7,26 @@ struct Sidebar: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 createButton("New Tab", symbol: "plus", shortcut: "⌘T") { model.newBrowser() }
+                    .modifier(SidebarDrop(model: model, target: .workspace(model.session.selectedWorkspace)))
                 createButton("Terminal", symbol: "terminal", shortcut: "⌥⌘T") { model.newTerminal() }
             }
             .padding(10)
 
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(model.session.workspaces) { group in
-                            groupHeader(group)
-                            if group.expanded {
-                                ForEach(group.tabs) { tab in
-                                    TabRow(tab: tab, group: group, model: model).id(tab.id)
-                                }
-                            }
+            GeometryReader { area in
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            rows
+                            Color.clear.frame(minHeight: 36, maxHeight: .infinity)
+                                .modifier(SidebarDrop(model: model, target: .workspace(model.session.selectedWorkspace)))
+                                .accessibilityHidden(true)
                         }
+                        .frame(minHeight: area.size.height, alignment: .top)
+                        .padding(.horizontal, 8)
                     }
-                    .padding(.horizontal, 8)
-                }
-                .onChange(of: model.session.tab?.id) { _, id in
-                    if let id { reader.scrollTo(id) }
+                    .onChange(of: scrollTarget) { _, id in
+                        if let id { reader.scrollTo(id) }
+                    }
                 }
             }
 
@@ -96,6 +64,32 @@ struct Sidebar: View {
         .font(.system(size: 13))
     }
 
+    private var rows: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(model.session.workspaces) { group in
+                groupHeader(group)
+                if group.expanded {
+                    ForEach(group.tabs) { tab in
+                        TabRow(tab: tab, group: group, model: model).id(tab.id)
+                        if tab.showsPanes {
+                            let panes = tab.root.panes
+                            ForEach(panes) { pane in
+                                SidebarPaneRow(pane: pane, tab: tab, group: group,
+                                               last: pane.id == panes.last?.id, model: model)
+                                    .id(pane.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var scrollTarget: UUID? {
+        guard let tab = model.session.tab else { return nil }
+        return tab.showsPanes ? tab.focus : tab.id
+    }
+
     private func createButton(_ label: String, symbol: String, shortcut: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(label, systemImage: symbol).frame(maxWidth: .infinity)
@@ -126,7 +120,7 @@ struct Sidebar: View {
         .foregroundStyle(model.session.selectedWorkspace == group.id ? Color.primary : .secondary)
         .padding(.horizontal, 6)
         .padding(.top, 6)
-        .modifier(TabDestination(model: model, workspace: group.id))
+        .modifier(SidebarDrop(model: model, target: .workspace(group.id)))
         .contextMenu {
             Text("Profile: " + model.session.profile(for: group).name)
             Button("Rename Workspace…") {
@@ -154,54 +148,69 @@ private struct TabRow: View {
     let model: WorkspaceController
     @State private var hovering = false
 
+    private var title: String {
+        if let name = tab.name { return name }
+        guard tab.isSplit else { return model.title(for: tab) }
+        return tab.root.panes.prefix(2).map(model.paneTitle).joined(separator: " + ")
+    }
+
     var body: some View {
         let active = model.session.selectedWorkspace == group.id && group.selection == tab.id
         HStack(spacing: 5) {
+            if tab.isSplit {
+                Button { model.togglePanes(tab.id) } label: {
+                    Image(systemName: tab.showsPanes ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 16, height: 26).contentShape(Rectangle())
+                }
+                .accessibilityLabel((tab.showsPanes ? "Collapse " : "Expand ") + title)
+                .help(tab.showsPanes ? "Hide Panes" : "Show Panes")
+            }
             Button { model.select(group.id, tab: tab.id) } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: tab.current.content.isBrowser ? "globe" : "terminal")
+                HStack(spacing: 7) {
+                    Image(systemName: tab.isSplit ? "rectangle.split.2x1" : tab.current.content.isBrowser ? "globe" : "terminal")
                         .foregroundStyle(active ? Color.accentColor : .secondary).frame(width: 16)
-                    Text(model.title(for: tab)).lineLimit(1).truncationMode(.tail)
+                    Text(title).fontWeight(tab.isSplit ? .medium : .regular).lineLimit(1)
                     Spacer(minLength: 0)
-                    if let exit = model.completion(in: tab) {
-                        Image(systemName: exit > 0 ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                            .foregroundStyle(exit > 0 ? Color.orange : .green)
-                            .help(exit < 0 ? "Command finished" : "Command finished with status \(exit)")
+                    if !tab.showsPanes, let exit = model.completion(in: tab) {
+                        CompletionMark(exit: exit)
                     }
                     if model.isSleeping(tab) {
                         Image(systemName: "moon.zzz").foregroundStyle(.secondary).help("Hibernating")
                     }
                     if tab.isPinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary) }
-                    if tab.root.panes.count > 1 {
-                        Image(systemName: "rectangle.split.2x1").foregroundStyle(.secondary)
+                    if tab.isSplit {
+                        Text("\(tab.root.panes.count)").font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary).padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(.primary.opacity(0.06), in: Capsule())
                     }
                 }
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(model.title(for: tab))
+            .accessibilityLabel(title)
             .accessibilityValue(tab.accessibilitySummary + (model.isSleeping(tab) ? ", hibernating" : ""))
             .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityAction(named: tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
-            if !tab.isPinned && (hovering || active) {
+            if !tab.isPinned && (hovering || (active && !tab.showsPanes)) {
                 Button { model.closeTab(tab.id) } label: {
                     Image(systemName: "xmark").font(.caption).frame(width: 18, height: 22)
                         .contentShape(Rectangle())
                 }
                 .foregroundStyle(.secondary)
                 .help("Close Tab")
-                .accessibilityLabel("Close " + model.title(for: tab))
+                .accessibilityLabel("Close " + title)
             }
         }
         .buttonStyle(.plain)
         .padding(.leading, 9)
         .padding(.trailing, 5)
         .frame(height: 32)
-        .background(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(hovering ? 0.06 : 0),
+        .background(active && !tab.showsPanes ? Color.accentColor.opacity(0.16) : Color.primary.opacity(hovering ? 0.06 : 0),
                     in: RoundedRectangle(cornerRadius: 7))
         .onHover { hovering = $0 }
-        .help(model.title(for: tab))
-        .draggable(TabTransfer(id: tab.id))
-        .modifier(TabDestination(model: model, workspace: group.id, anchor: tab.id))
+        .help(title)
+        .draggable(LayoutItem.tab(tab.id))
+        .modifier(SidebarDrop(model: model, target: .tab(workspace: group.id, id: tab.id)))
         .contextMenu {
             Button(tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
             if group.id == model.session.selectedWorkspace && group.selection != tab.id && !tab.isPinned {
@@ -224,6 +233,89 @@ private struct TabRow: View {
             Button("Split Below") { model.select(group.id, tab: tab.id); model.split(.below) }
             Divider()
             Button("Close Tab") { model.closeTab(tab.id) }
+        }
+    }
+}
+
+private struct CompletionMark: View {
+    let exit: Int16
+
+    var body: some View {
+        Image(systemName: exit > 0 ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+            .foregroundStyle(exit > 0 ? Color.orange : .green)
+            .help(exit < 0 ? "Command finished" : "Command finished with status \(exit)")
+    }
+}
+
+private struct SidebarPaneRow: View {
+    let pane: Pane
+    let tab: Tab
+    let group: Workspace
+    let last: Bool
+    let model: WorkspaceController
+    @State private var hovering = false
+
+    var body: some View {
+        let active = model.session.tab?.focus == pane.id
+        let title = model.paneTitle(pane)
+        let item = LayoutItem.pane(tab: tab.id, id: pane.id)
+        HStack(spacing: 4) {
+            Button { model.selectPane(pane.id) } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: pane.content.isBrowser ? "globe" : "terminal")
+                        .frame(width: 15).foregroundStyle(active ? Color.accentColor : .secondary)
+                    Text(title).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let exit = model.completion(for: pane) { CompletionMark(exit: exit) }
+                }
+                .frame(height: 26)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel((pane.content.isBrowser ? "Browser pane: " : "Terminal pane: ") + title)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityAction(named: "Move Pane to New Tab") { model.detachPane(pane.id) }
+            if hovering {
+                Button { model.closeChildPane(pane.id) } label: {
+                    Image(systemName: "xmark").font(.caption).frame(width: 18, height: 22).contentShape(Rectangle())
+                }
+                .foregroundStyle(.secondary)
+                .help("Close Pane")
+                .accessibilityLabel("Close pane " + title)
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 12))
+        .padding(.leading, 8).padding(.trailing, 5)
+        .frame(height: 28)
+        .background(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(hovering ? 0.06 : 0),
+                    in: RoundedRectangle(cornerRadius: 6))
+        .onHover { hovering = $0 }
+        .help(title)
+        .draggable(item)
+        .modifier(SidebarDrop(model: model, target: .pane(tab: tab.id, id: pane.id)))
+        .contextMenu {
+            Button("Move Pane to New Tab") { model.detachPane(pane.id) }
+            if group.tabs.count > 1 {
+                Menu("Move Pane to Tab") {
+                    ForEach(group.tabs.filter { $0.id != tab.id }) { target in
+                        Button(model.title(for: target)) { model.move(item, to: .join(tab: target.id)) }
+                    }
+                }
+            }
+            Divider()
+            Button("Close Pane") { model.closeChildPane(pane.id) }
+        }
+        .padding(.leading, 30)
+        .overlay(alignment: .leading) {
+            Path { path in
+                path.move(to: CGPoint(x: 17, y: 0))
+                path.addLine(to: CGPoint(x: 17, y: last ? 9 : 28))
+                path.move(to: CGPoint(x: 17, y: 9))
+                path.addQuadCurve(to: CGPoint(x: 22, y: 14), control: CGPoint(x: 17, y: 14))
+                path.addLine(to: CGPoint(x: 27, y: 14))
+            }
+            .stroke(.secondary.opacity(0.36), lineWidth: 1)
+            .allowsHitTesting(false)
         }
     }
 }

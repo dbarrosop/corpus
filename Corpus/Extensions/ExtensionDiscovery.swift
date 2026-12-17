@@ -8,9 +8,17 @@ struct ExtensionInstallation: Equatable, Sendable {
     let codeHash: Data
     let build: String
 
-    // Both fields come from the verified .appex signature, not its name or manifest.
-    static let protonPassIdentifier = "me.proton.pass.catalyst.safari-extension"
-    var isProtonPass: Bool { identifier == Self.protonPassIdentifier && team == "2SB5Z68H26" }
+    // Safari websites address extensions by their signed bundle and team IDs.
+    // WebKit also uses this string as a storage directory component.
+    var safariIdentifier: String? {
+        let bundleCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_")
+        let teamCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        guard !identifier.isEmpty, !team.isEmpty,
+              identifier.unicodeScalars.allSatisfy(bundleCharacters.contains),
+              team.unicodeScalars.allSatisfy(teamCharacters.contains) else { return nil }
+        let value = "\(identifier) (\(team))"
+        return value.utf8.count <= 255 ? value : nil
+    }
 }
 
 enum ExtensionDiscovery {

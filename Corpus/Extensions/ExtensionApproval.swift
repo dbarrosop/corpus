@@ -21,6 +21,9 @@ struct ExtensionApproval: Codable, Equatable, Sendable {
     let build: String
     let access: ExtensionAccess
     let origin: UUID
+    // Older profiles keyed WebKit storage by origin. Keep that key until
+    // a website needs to address the extension by its Safari identifier.
+    var usesSafariIdentifier: Bool?
 
     func permits(_ installation: ExtensionInstallation, access next: ExtensionAccess) -> Bool {
         enabled && identifier == installation.identifier && team == installation.team
@@ -66,6 +69,9 @@ struct ExtensionPackage: Identifiable {
     let access: ExtensionAccess
     let permissions: Set<WKWebExtension.Permission>
     let sites: Set<WKWebExtension.MatchPattern>
+    let messagingSites: Set<WKWebExtension.MatchPattern>
+    let safariIdentifier: String
+    let requestsNativeMessaging: Bool
     let name: String
     let version: String
 
@@ -76,18 +82,29 @@ struct ExtensionPackage: Identifiable {
         extensionBundle = bundle
         name = bundle.displayName ?? installation.identifier
         version = bundle.displayVersion ?? installation.build
-        // Proton Pass also implements WebAuthn in its web extension. Its
-        // Safari companion is not necessary to start the worker or sign-in UI.
-        // Never grant or persist nativeMessaging, even for this exception.
-        if bundle.requestedPermissions.contains(.nativeMessaging), !installation.isProtonPass {
-            throw WorkspaceError("Requires native messaging, which Corpus does not allow.")
+        guard let identifier = installation.safariIdentifier else {
+            throw WorkspaceError("Invalid extension signing identifier.")
         }
+        safariIdentifier = identifier
+        // Some extensions have a usable web implementation even when their
+        // manifest lists nativeMessaging as required. Never grant that API.
+        requestsNativeMessaging = bundle.requestedPermissions.contains(.nativeMessaging)
         permissions = bundle.requestedPermissions.subtracting([.nativeMessaging])
         sites = bundle.allRequestedMatchPatterns.union(bundle.requestedPermissionMatchPatterns)
+
+        // allRequestedMatchPatterns also includes content scripts. Neither
+        // those nor broad host permissions opt a site into external messaging.
+        let external = bundle.manifest["externally_connectable"] as? [String: Any]
+        let matches = external?["matches"] as? [String] ?? []
+        let declared = Set(try matches.map { try WKWebExtension.MatchPattern(string: $0) })
+        messagingSites = declared.intersection(bundle.allRequestedMatchPatterns).filter {
+            !$0.matchesAllHosts && ($0.scheme == "https" || $0.scheme == "*")
+        }
         var features = Set<String>()
-        if installation.isProtonPass {
-            features.insert("Opens Proton account pages for sign-in")
-            features.insert("Can offer to save and use passkeys on matching sites")
+        for site in messagingSites {
+            // Track this separately from website access so that adding a
+            // messaging site to an existing all-sites grant requires review.
+            features.insert("Website messaging and HTTPS tabs: \(site.string)")
         }
         if bundle.hasInjectedContent { features.insert("Runs scripts or styles on matching sites") }
         if bundle.hasBackgroundContent { features.insert("Runs in the background") }
@@ -96,9 +113,16 @@ struct ExtensionPackage: Identifiable {
         access = ExtensionAccess(permissions: Set(permissions.map(\.rawValue)), sites: Set(sites.map(\.string)), features: features)
     }
 
+    func allowsMessaging(at url: URL) -> Bool {
+        url.isWebAddress && url.scheme?.lowercased() == "https" && (url.port == nil || url.port == 443)
+            && messagingSites.contains { $0.matches(url) }
+    }
+
     func approval(previous: ExtensionApproval?) -> ExtensionApproval {
-        let origin = previous.flatMap { $0.identifier == id && $0.team == installation.team ? $0.origin : nil } ?? UUID()
-        return ExtensionApproval(identifier: id, team: installation.team, build: installation.build, access: access, origin: origin)
+        let prior = previous.flatMap { $0.identifier == id && $0.team == installation.team ? $0 : nil }
+        return ExtensionApproval(identifier: id, team: installation.team, build: installation.build,
+                                 access: access, origin: prior?.origin ?? UUID(),
+                                 usesSafariIdentifier: prior == nil || prior?.usesSafariIdentifier == true || !messagingSites.isEmpty)
     }
 
     static func read(_ installation: ExtensionInstallation) async throws -> ExtensionPackage {

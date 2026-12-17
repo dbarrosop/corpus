@@ -23,6 +23,38 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     private var lastURL: URL?
     private var lastTitle: String?
     private var loading = false
+    private var messagingScript: WKUserScript?
+    private(set) var messagingURL: URL?
+
+    // Some sites only look for chrome.runtime, even when WebKit provides
+    // browser.runtime. Alias the existing API, never intercept a message.
+    // Re-check the actual document in case the request redirected. Do not
+    // retain or embed query/fragment data from a sign-in URL.
+    func setMessagingCompatibility(for url: URL?) {
+        guard let content = view?.configuration.userContentController else { return }
+        var target = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        target?.query = nil
+        target?.fragment = nil
+        target?.port = nil
+        if target?.path.isEmpty == true { target?.path = "/" }
+        guard messagingURL != target?.url else { return }
+        if let messagingScript {
+            content.removeScript(messagingScript)
+            self.messagingScript = nil
+            messagingURL = nil
+        }
+        guard let page = target?.url, let data = try? JSONEncoder().encode(page.absoluteString) else { return }
+        let script = WKUserScript(source: """
+            if (location.protocol === 'https:' && !location.username && !location.password &&
+                location.origin + location.pathname === \(String(decoding: data, as: UTF8.self)) &&
+                !('chrome' in window) && typeof window.browser?.runtime?.sendMessage === 'function') {
+                window.chrome = window.browser;
+            }
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
+        content.addUserScript(script)
+        messagingScript = script
+        messagingURL = page
+    }
 
     func changes(in view: WKWebView) -> WKWebExtension.TabChangedProperties {
         var changed: WKWebExtension.TabChangedProperties = []
@@ -68,12 +100,14 @@ extension ExtensionHost: WKWebExtensionControllerDelegate, NSWindowDelegate {
         if let next {
             controller.didFocusWindow(window)
             controller.didActivateTab(next, previousActiveTab: previous)
+            prepareActionsIfNeeded()
         } else { controller.didFocusWindow(nil) }
     }
 
     func closed(_ view: WKWebView) {
         guard let tab = window.tab(view) else { return }
         if window.active === tab { focus(nil) }
+        tab.setMessagingCompatibility(for: nil)
         window.panes.removeAll { $0 === tab }
         controller.didCloseTab(tab, windowIsClosing: window.panes.isEmpty)
         if window.panes.isEmpty { controller.didCloseWindow(window) }
@@ -102,9 +136,27 @@ extension ExtensionHost: WKWebExtensionControllerDelegate, NSWindowDelegate {
         completionHandler(WorkspaceError("Native messaging is disabled."))
     }
 
-    static func isProtonAccountURL(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "account.proton.me"
-            && url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
+    // A site must be declared by this specific extension, approved in this
+    // profile and still granted by WebKit. Never borrow another extension's
+    // site access when fulfilling a tabs.create request.
+    private func permitsMessaging(_ url: URL, for package: ExtensionPackage) -> Bool {
+        guard let context = loaded[package.id], context.isLoaded, package.allowsMessaging(at: url) else { return false }
+        return context.hasAccess(to: url)
+    }
+
+    func prepareNavigation(to url: URL, in view: WKWebView) {
+        guard !loaded.isEmpty, let tab = window.tab(view) else { return }
+        let allowed = packages.contains { permitsMessaging(url, for: $0) }
+        tab.setMessagingCompatibility(for: allowed ? url : nil)
+    }
+
+    func refreshMessagingScripts() {
+        for tab in window.panes {
+            guard let url = tab.messagingURL else { continue }
+            if !packages.contains(where: { permitsMessaging(url, for: $0) }) {
+                tab.setMessagingCompatibility(for: nil)
+            }
+        }
     }
 
     func webExtensionController(_ controller: WKWebExtensionController,
@@ -112,47 +164,54 @@ extension ExtensionHost: WKWebExtensionControllerDelegate, NSWindowDelegate {
                                 for context: WKWebExtensionContext,
                                 completionHandler: @escaping ((any WKWebExtensionTab)?, Error?) -> Void) {
         guard controller === self.controller, context.isLoaded, window.active != nil,
-              packages.contains(where: { $0.installation.isProtonPass && loaded[$0.id] === context }),
+              let package = packages.first(where: { loaded[$0.id] === context }),
               let url = configuration.url else {
             completionHandler(nil, WorkspaceError("Extension tab creation is unavailable."))
             return
         }
         if controller.extensionContext(for: url) === context {
-            // Proton opens its settings as an extension URL via tabs.create().
-            // Keep it out of normal tabs, session history and developer tools.
+            // Keep privileged extension pages out of history and developer tools.
             showExtensionPage(url, in: context)
             completionHandler(nil, nil)
-        } else if Self.isProtonAccountURL(url), let view = openAccountTab?(url), let tab = window.tab(view) {
+        } else if permitsMessaging(url, for: package), let view = openWebTab?(url), let tab = window.tab(view) {
             completionHandler(tab, nil)
         } else {
-            completionHandler(nil, WorkspaceError("Only Proton account pages can open in this profile."))
+            completionHandler(nil, WorkspaceError("Only approved HTTPS messaging sites can open in this profile."))
         }
     }
 
     func prepareAction(_ id: String, for tab: ExtensionTab) async throws -> WKWebExtensionContext? {
         guard let context = loaded[id], window.active === tab else { return nil }
-        // On cold startup WebKit can terminate the popup's web process if
-        // Proton navigates it before its background worker has finished loading.
-        if context.webExtension.hasBackgroundContent,
-           packages.contains(where: { $0.id == id && $0.installation.isProtonPass }) {
+        // A popup can navigate before its worker is ready on cold startup.
+        if context.webExtension.hasBackgroundContent {
             try await context.loadBackgroundContent()
         }
         guard loaded[id] === context, context.isLoaded, window.active === tab else { return nil }
         return context
     }
 
-    func performAction(_ id: String) async throws {
+    func webExtensionController(_ controller: WKWebExtensionController, didUpdate action: WKWebExtension.Action,
+                                forExtensionContext context: WKWebExtensionContext) {
+        guard controller === self.controller, loaded.values.contains(where: { $0 === context }),
+              action.associatedTab == nil || action.associatedTab === window.active else { return }
+        onActionsChanged?()
+    }
+
+    func performAction(_ id: String, from item: NSToolbarItem? = nil) async throws {
         guard let tab = window.active, tab.view?.window?.isKeyWindow == true,
               let context = try await prepareAction(id, for: tab), tab.view?.window?.isKeyWindow == true,
               let action = context.action(for: tab), action.isEnabled else { return }
         dismissPopup()
-        if action.presentsPopup { pendingAction = context }
+        if action.presentsPopup {
+            pendingAction = context
+            pendingToolbarItem = item
+        }
         context.performAction(for: tab)
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, presentActionPopup action: WKWebExtension.Action,
                                 for context: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
-        defer { pendingAction = nil }
+        defer { pendingAction = nil; pendingToolbarItem = nil }
         guard pendingAction === context, context.isLoaded,
               let view = window.active?.view, view.window?.isKeyWindow == true,
               let popover = action.popupPopover else {
@@ -161,8 +220,15 @@ extension ExtensionHost: WKWebExtensionControllerDelegate, NSWindowDelegate {
         }
         popup = popover
         popover.behavior = .transient
-        popover.show(relativeTo: NSRect(x: view.bounds.midX, y: view.isFlipped ? 0 : view.bounds.maxY, width: 1, height: 1),
-                     of: view, preferredEdge: .maxY)
+        // AppKit also handles the overflow menu, but throws if the anchor
+        // was removed while the popup was loading. Keep the menu fallback.
+        if let item = pendingToolbarItem, let toolbar = view.window?.toolbar, toolbar.isVisible,
+           toolbar.items.contains(where: { $0 === item }) {
+            popover.show(relativeTo: item)
+        } else {
+            popover.show(relativeTo: NSRect(x: view.bounds.midX, y: view.isFlipped ? 0 : view.bounds.maxY, width: 1, height: 1),
+                         of: view, preferredEdge: .maxY)
+        }
         completionHandler(nil)
     }
 
@@ -196,6 +262,7 @@ extension ExtensionHost: WKWebExtensionControllerDelegate, NSWindowDelegate {
 
     private func dismissPopup() {
         pendingAction = nil
+        pendingToolbarItem = nil
         popup?.close()
         popup = nil
     }

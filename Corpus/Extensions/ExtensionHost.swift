@@ -7,6 +7,7 @@ import WebKit
 protocol BrowserExtensions: AnyObject {
     func configure(_ configuration: WKWebViewConfiguration)
     func prepare() async
+    func prepareNavigation(to url: URL, in view: WKWebView)
     func refreshIfEnabled()
     func opened(_ view: WKWebView)
     func changed(_ view: WKWebView)
@@ -27,13 +28,15 @@ final class ExtensionHost: NSObject, BrowserExtensions {
     private(set) var reviewNeeded = Set<String>()
     private(set) var scanning = false
     @ObservationIgnored private var scan: Task<Void, Never>?
-    @ObservationIgnored private var protonStartup: Task<Void, Never>?
+    @ObservationIgnored private var startups: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var didScan = false
     @ObservationIgnored private var stopped = false
-    @ObservationIgnored var openAccountTab: ((URL) -> WKWebView?)?
+    @ObservationIgnored var openWebTab: ((URL) -> WKWebView?)?
     @ObservationIgnored var optionsPanel: NSPanel?
     @ObservationIgnored var popup: NSPopover?
     @ObservationIgnored var pendingAction: WKWebExtensionContext?
+    @ObservationIgnored weak var pendingToolbarItem: NSToolbarItem?
+    @ObservationIgnored var onActionsChanged: (() -> Void)?
 
     init(profile: UUID, store: WKWebsiteDataStore, defaults: UserDefaults) {
         precondition(profile != BrowserProfile.ephemeral.id)
@@ -57,7 +60,14 @@ final class ExtensionHost: NSObject, BrowserExtensions {
     // Concurrent first navigations in a split share a single verification.
     func prepare() async {
         if !didScan, approvals.hasEnabled { await refresh() }
-        await protonStartup?.value
+        for task in startups.values { await task.value }
+    }
+
+    func prepareActionsIfNeeded() {
+        // A newly focused profile may only have a blank tab. Don't wait for
+        // its first navigation to make previously approved actions available.
+        guard !didScan, approvals.hasEnabled else { return }
+        Task { [weak self] in await self?.prepare() }
     }
 
     func refreshIfEnabled() {
@@ -137,7 +147,7 @@ final class ExtensionHost: NSObject, BrowserExtensions {
         else { throw WorkspaceError("The installed extensions changed. Review the current list and try again.") }
         try load(package, approval: package.approval(previous: approvals.records[package.id]))
         reviewNeeded.remove(package.id)
-        if package.installation.isProtonPass { await protonStartup?.value }
+        await startups[package.id]?.value
     }
 
     private func load(_ package: ExtensionPackage, approval: ExtensionApproval) throws {
@@ -146,7 +156,9 @@ final class ExtensionHost: NSObject, BrowserExtensions {
         }
         let bundle = package.extensionBundle
         let context = WKWebExtensionContext(for: bundle)
-        context.uniqueIdentifier = approval.origin.uuidString
+        // Keep the extension's page origin random per profile, independently
+        // of the public, signed identity used for runtime.sendMessage.
+        context.uniqueIdentifier = approval.usesSafariIdentifier == true ? package.safariIdentifier : approval.origin.uuidString
         context.baseURL = URL(string: "webkit-extension://\(approval.origin.uuidString.lowercased())/")!
         context.hasAccessToPrivateData = false
         context.unsupportedAPIs = ["browser.runtime.sendNativeMessage", "browser.runtime.connectNative"]
@@ -156,19 +168,21 @@ final class ExtensionHost: NSObject, BrowserExtensions {
         try controller.load(context)
         loaded[package.id] = context
         approvals.save(approval)
+        onActionsChanged?()
 
-        // Start Proton before the first page sends messages to its service
-        // worker. Restored splits share this wait; other extensions stay lazy.
-        if package.installation.isProtonPass, bundle.hasBackgroundContent {
+        // Register external listeners before the first page sends a message.
+        // Each extension has its own startup; unrelated workers stay lazy.
+        if !package.messagingSites.isEmpty, bundle.hasBackgroundContent {
             let id = package.id
-            protonStartup = Task { [weak self] in
+            startups[id] = Task { [weak self] in
+                guard !Task.isCancelled else { return }
                 do { try await context.loadBackgroundContent() }
                 catch {
                     guard let self, self.loaded[id] === context else { return }
-                    self.issues.append("Proton Pass could not start: \(error.localizedDescription)")
+                    self.issues.append("\(id) could not start: \(error.localizedDescription)")
                     try? self.disable(id)
                 }
-                if self?.loaded[id] === context { self?.protonStartup = nil }
+                if self?.loaded[id] === context { self?.startups[id] = nil }
             }
         }
     }
@@ -181,23 +195,23 @@ final class ExtensionHost: NSObject, BrowserExtensions {
 
     private func unload(_ id: String) throws {
         guard let context = loaded[id] else { return }
-        if id == ExtensionInstallation.protonPassIdentifier {
-            protonStartup?.cancel()
-            protonStartup = nil
-        }
+        startups.removeValue(forKey: id)?.cancel()
         dismissExtensionUI()
         context.grantedPermissions = [:]
         context.grantedPermissionMatchPatterns = [:]
+        defer { refreshMessagingScripts() }
         try controller.unload(context)
         loaded[id] = nil
+        onActionsChanged?()
     }
 
     func shutdown() {
         stopped = true
-        openAccountTab = nil
+        openWebTab = nil
         scan?.cancel()
         dismissExtensionUI()
         for id in Array(loaded.keys) { try? unload(id) }
         controller.delegate = nil
+        onActionsChanged = nil
     }
 }

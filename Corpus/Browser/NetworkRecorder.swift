@@ -271,10 +271,7 @@ final class NetworkRecorder {
     private func removeProbe() {
         probeStarted = nil
         if let script = installedScript, let content = browser?.webView.configuration.userContentController {
-            // WebKit exposes only removeAllUserScripts; preserve unrelated scripts.
-            let others = content.userScripts.filter { $0.source != script.source }
-            content.removeAllUserScripts()
-            for other in others { content.addUserScript(other) }
+            content.removeScript(script)
             installedScript = nil
         }
         guard apiOrigin != nil else { return }

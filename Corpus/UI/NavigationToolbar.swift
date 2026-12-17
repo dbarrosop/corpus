@@ -19,7 +19,11 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     private let downloads = NSToolbarItem(itemIdentifier: .init("Downloads"))
     var openLibrary: ((LibrarySection) -> Void)?
     var onBookmark: (() -> Void)?
-    private var items: [NSToolbarItem] { [sidebar, back, forward, refresh, address, bookmark, library, downloads, split] }
+    private weak var actionHost: (any BrowserExtensions)?
+    private var actions: [(id: String, item: NSToolbarItem)] = []
+    private var items: [NSToolbarItem] {
+        [sidebar, back, forward, refresh, address] + actions.map(\.item) + [bookmark, library, downloads, split]
+    }
 
     init(model: WorkspaceController) {
         self.model = model
@@ -107,8 +111,8 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [sidebar.itemIdentifier, back.itemIdentifier, forward.itemIdentifier, refresh.itemIdentifier,
-         .flexibleSpace, address.itemIdentifier, .flexibleSpace, bookmark.itemIdentifier, library.itemIdentifier,
-         downloads.itemIdentifier, split.itemIdentifier]
+         .flexibleSpace, address.itemIdentifier] + actions.map(\.item.itemIdentifier)
+            + [.flexibleSpace, bookmark.itemIdentifier, library.itemIdentifier, downloads.itemIdentifier, split.itemIdentifier]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -116,8 +120,77 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         items.first { $0.itemIdentifier == id }
     }
 
+    @available(macOS 15.4, *)
+    private func bindActions(to host: ExtensionHost?) {
+        if actionHost !== host {
+            (actionHost as? ExtensionHost)?.onActionsChanged = nil
+            actionHost = host
+            host?.onActionsChanged = { [weak self] in self?.updateActions() }
+        }
+        updateActions()
+    }
+
+    @available(macOS 15.4, *)
+    private func updateActions() {
+        let host = actionHost as? ExtensionHost
+        let current: [(ExtensionPackage, WKWebExtension.Action)] = host?.packages.compactMap { package in
+            guard let tab = host?.window.active, tab.view === model.browser?.webView,
+                  let action = host?.loaded[package.id]?.action(for: tab) else { return nil }
+            return (package, action)
+        } ?? []
+
+        // Keep the native items (and popup anchors) stable during icon,
+        // badge and tab changes. AppKit handles narrow windows via overflow.
+        if actions.map(\.id) != current.map({ $0.0.id }) {
+            for entry in actions { bar.removeItem(identifier: entry.item.itemIdentifier) }
+            actions = current.map { package, _ in
+                let item = NSToolbarItem(itemIdentifier: .init("Extension.\(package.id)"))
+                item.label = package.name
+                item.target = self
+                item.action = #selector(invokeExtension(_:))
+                item.autovalidates = false
+                item.isBordered = true
+                return (package.id, item)
+            }
+            if let index = bar.items.firstIndex(of: address) {
+                for (offset, entry) in actions.enumerated() {
+                    bar.insertItem(withItemIdentifier: entry.item.itemIdentifier, at: index + 1 + offset)
+                }
+            }
+        }
+        for (entry, (package, action)) in zip(actions, current) {
+            let item = entry.item
+            let title = action.label.isEmpty ? package.name : action.label
+            let badge = action.badgeText
+            item.label = package.name
+            item.toolTip = badge.isEmpty ? title : "\(title) (\(badge))"
+            item.image = action.icon(for: .init(width: 18, height: 18))
+                ?? NSImage(systemSymbolName: "puzzlepiece.extension", accessibilityDescription: package.name)
+            item.isEnabled = action.isEnabled
+            if #available(macOS 26, *) {
+                item.badge = badge.isEmpty ? nil : .text(badge)
+            }
+        }
+    }
+
+    @objc private func invokeExtension(_ item: NSToolbarItem) {
+        guard #available(macOS 15.4, *), let host = actionHost as? ExtensionHost,
+              let tab = host.window.active, let entry = actions.first(where: { $0.item === item }) else { return }
+        suggestions.dismiss()
+        Task {
+            guard host.window.active === tab else { return }
+            do { try await host.performAction(entry.id, from: item) }
+            catch { NSApp.presentError(error) }
+        }
+    }
+
     func update(forceAddress: Bool = false) {
         let session = model.browser
+        // Page loading progress updates frequently. Only re-resolve WebKit
+        // actions on pane changes or explicit extension notifications.
+        if #available(macOS 15.4, *), forceAddress || actionHost !== session?.context.extensions {
+            bindActions(to: session?.context.extensions as? ExtensionHost)
+        }
         let loading = session?.webView.isLoading == true
         let url = session?.webView.url
         let saved = url.flatMap { model.library.bookmark($0, in: model.profile) } != nil

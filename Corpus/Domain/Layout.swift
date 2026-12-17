@@ -95,7 +95,13 @@ struct Tab: Identifiable, Codable, Equatable, Sendable {
     var name: String?
     // Absent in older snapshots.
     var pinned: Bool?
+    var panesCollapsed: Bool?
     var isPinned: Bool { pinned == true }
+    var isSplit: Bool {
+        if case .split = root { return true }
+        return false
+    }
+    var showsPanes: Bool { isSplit && panesCollapsed != true }
     var root: LayoutNode
     var focus: UUID
 
@@ -119,10 +125,12 @@ struct Tab: Identifiable, Codable, Equatable, Sendable {
         attach(.leaf(newPane), direction: direction, selecting: newPane.id)
     }
 
-    mutating func attach(_ subtree: LayoutNode, direction: SplitDirection, selecting id: UUID) {
+    mutating func attach(_ subtree: LayoutNode, direction: SplitDirection, selecting id: UUID, before: Bool = false) {
         root = root.replacing(focus) { pane in
-            .split(id: UUID(), direction: direction, fraction: 0.5, first: .leaf(pane), second: subtree)
+            .split(id: UUID(), direction: direction, fraction: 0.5,
+                   first: before ? subtree : .leaf(pane), second: before ? .leaf(pane) : subtree)
         } ?? root
+        panesCollapsed = nil
         focus = id
     }
 
@@ -134,6 +142,7 @@ struct Tab: Identifiable, Codable, Equatable, Sendable {
             focus = remaining.panes[min(index, remaining.panes.count - 1)].id
         }
         root = remaining
+        if !isSplit { panesCollapsed = nil }
         return true
     }
 }

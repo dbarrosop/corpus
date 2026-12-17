@@ -160,6 +160,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
             return .cancel
         }
         if action.targetFrame?.isMainFrame == true {
+            context.extensions?.prepareNavigation(to: url, in: webView)
             network?.willNavigate(action.request)
             pendingGET = action.request.httpMethod == "GET" && action.request.httpBody == nil
                 && action.request.httpBodyStream == nil && action.navigationType != .formSubmitted

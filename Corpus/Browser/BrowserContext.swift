@@ -1,5 +1,15 @@
 import WebKit
 
+extension WKUserContentController {
+    // WebKit exposes only removeAllUserScripts. Keep independent per-view
+    // scripts (e.g. Network capture and account compatibility) intact.
+    func removeScript(_ script: WKUserScript) {
+        let others = userScripts.filter { $0.source != script.source }
+        removeAllUserScripts()
+        for other in others { addUserScript(other) }
+    }
+}
+
 /// One shared store per profile, independent of the number of open panes.
 /// The original default store must survive migration from Phase 1.
 @MainActor

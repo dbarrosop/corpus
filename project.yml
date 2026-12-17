@@ -38,9 +38,22 @@ targets:
       - sdk: Metal.framework
       - sdk: QuartzCore.framework
       - sdk: libc++.tbd
+    postBuildScripts:
+      - name: Refresh app icon when compiled assets change
+        basedOnDependencyAnalysis: false
+        script: |
+          # Launch Services may reuse the old icon if an incremental build
+          # replaces only files inside the bundle. Update the wrapper timestamp
+          # before Xcode signs and registers the app.
+          app="$TARGET_BUILD_DIR/$WRAPPER_NAME"
+          resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          if [ "$resources/AppIcon.icns" -nt "$app" ] || [ "$resources/Assets.car" -nt "$app" ]; then
+            /usr/bin/touch -c "$app"
+          fi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.corpus.browser
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         INFOPLIST_KEY_NSHumanReadableCopyright: Corpus
         INFOPLIST_FILE: Info.plist

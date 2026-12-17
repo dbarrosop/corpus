@@ -10,7 +10,7 @@
             <key>UTTypeConformsTo</key>
             <array><string>public.data</string></array>
             <key>UTTypeDescription</key>
-            <string>Corpus Tab</string>
+            <string>Corpus Tab or Pane</string>
         </dict>
     </array>
     <key>LSApplicationCategoryType</key>

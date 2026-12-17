@@ -70,8 +70,8 @@ struct ExtensionSettings: View {
                     Text("Update paused. Review the new version before enabling.").foregroundStyle(.orange)
                     Button("Forget Approval") { disable(package) }.buttonStyle(.link)
                 }
-                if package.installation.isProtonPass, context != nil {
-                    Text("Web-only mode. Sign in through Extensions → Proton Pass, then reload the site where you want to use a passkey.")
+                if package.requestsNativeMessaging {
+                    Text("Web-only mode. Features that require a companion app may not work.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let error = context?.errors.first { Text(error.localizedDescription).font(.caption) }
@@ -119,14 +119,14 @@ private struct ExtensionReview: View {
                     if !package.access.features.isEmpty {
                         Text(package.access.features.sorted().joined(separator: "\n")).fontWeight(.medium)
                     }
-                    if package.installation.isProtonPass {
-                        Text("Web-only mode: nativeMessaging is not granted. Sign in to Proton Pass separately in this profile. Safari’s native helper and desktop unlock are unavailable.")
+                    if package.requestsNativeMessaging {
+                        Text("Web-only mode: this extension requests nativeMessaging. Corpus will not let it contact a native helper. Some or all features may be unavailable.")
                             .foregroundStyle(.secondary)
                     }
                     permissions("Permissions to grant", package.access.permissions)
                     permissions("Website access", package.access.sites)
                     if !package.access.sites.isEmpty {
-                        Text("The extension can read or change data on matching sites, including sensitive information.")
+                        Text("The extension can read or change data on matching sites, including sign-in forms and passkey prompts.")
                     }
                     let bundle = package.extensionBundle
                     let optional = Set(bundle.optionalPermissions.map(\.rawValue))

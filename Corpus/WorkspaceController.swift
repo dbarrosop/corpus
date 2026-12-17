@@ -233,8 +233,9 @@ final class WorkspaceController {
             return .browser(browser)
         case let .terminal(directory):
             let saved = settings.restoreTmux && !profile.isPrivate ? session.tmuxSessions?[id.uuidString] : nil
-            let ssh = settings.restoreSSH && !profile.isPrivate ? session.sshDestinations?[id.uuidString] : nil
-            let terminal = TerminalView(directory: directory, reattach: saved, tmux: tmux, ssh: ssh)
+            let ssh = profile.isPrivate || saved != nil ? nil : session.sshDestinations?[id.uuidString]
+            let terminal = TerminalView(directory: directory, reattach: saved, tmux: tmux,
+                                        ssh: settings.sshRestore.startup(for: ssh))
             if !profile.isPrivate { monitorTmuxTitles() }
             terminal.onFocus = { [weak self] in self?.focus(id) }
             terminal.onTitle = { [weak self] title in
@@ -619,8 +620,8 @@ final class WorkspaceController {
     // the writer, keeping the previous bindings of not-yet-opened tabs.
     private func prepareCheckpoint() -> @Sendable (Session) -> Session {
         let server = settings.restoreTmux ? tmux : nil
-        let rememberSSH = settings.restoreSSH
-        var terminals: [String: (tty: String?, ssh: (destination: SSHDestination?, pid: pid_t)?)] = [:]
+        let rememberSSH = settings.sshRestore != .off
+        var terminals: [String: (tty: String?, ssh: SSHDestination.Source?)] = [:]
         if server != nil || rememberSSH {
             for (id, terminal) in regularTerminals where terminal.pendingSSH == nil {
                 let tty = server == nil ? nil : terminal.ttyName
@@ -636,11 +637,7 @@ final class WorkspaceController {
                 // Ghostty opens its PTY asynchronously. Don't forget an
                 // existing tmux session before there's a TTY to check.
                 if let tty = terminal.tty { bindings[id] = clients[tty] }
-                if bindings[id] == nil, let ssh = terminal.ssh {
-                    destinations[id] = ssh.destination ?? SSHDestination.foreground(ssh.pid)
-                } else {
-                    destinations[id] = nil
-                }
+                destinations[id] = bindings[id] == nil ? terminal.ssh?.destination : nil
             }
             copy.tmuxSessions = bindings.isEmpty ? nil : bindings
             copy.sshDestinations = destinations.isEmpty ? nil : destinations

@@ -32,8 +32,10 @@ final class SettingsTests: XCTestCase {
         settings.notifyCompletion = false
         XCTAssertFalse(settings.restoreTmux)
         settings.restoreTmux = true
-        XCTAssertFalse(settings.restoreSSH)
-        settings.restoreSSH = true
+        XCTAssertEqual(settings.sshRestore, .off)
+        defaults.set(true, forKey: "restoreSSH")
+        XCTAssertEqual(AppSettings(defaults: defaults).sshRestore, .ask)
+        settings.sshRestore = .automatic
         let saved = AppSettings(defaults: defaults)
         XCTAssertEqual(Address.resolve("C++ swift", engine: saved.searchEngine)?.absoluteString,
                        "https://www.google.com/search?q=C%2B%2B%20swift")
@@ -42,7 +44,11 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(saved.backgroundLimit, 8)
         XCTAssertFalse(saved.notifyCompletion)
         XCTAssertTrue(saved.restoreTmux)
-        XCTAssertTrue(saved.restoreSSH)
+        XCTAssertEqual(saved.sshRestore, .automatic)
+        saved.sshRestore = .tmux
+        XCTAssertEqual(AppSettings(defaults: defaults).sshRestore, .tmux)
+        saved.sshRestore = .off
+        XCTAssertEqual(AppSettings(defaults: defaults).sshRestore, .off)
         XCTAssertEqual(browser.webView.pageZoom, 1.25)
         model.split(.right)
         XCTAssertEqual(model.browser?.webView.pageZoom, 1.25)

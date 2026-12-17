@@ -5,7 +5,13 @@ struct SSHReconnectView: View {
 
     let destination: SSHDestination
     let choose: (Choice) -> Void
-    @State private var session = ""
+    @State private var session: String
+
+    init(destination: SSHDestination, choose: @escaping (Choice) -> Void) {
+        self.destination = destination
+        self.choose = choose
+        _session = State(initialValue: destination.tmuxSession ?? "")
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -19,7 +25,7 @@ struct SSHReconnectView: View {
                     Divider()
                     TextField("Remote tmux session (optional)", text: $session)
                     Text(session.isEmpty ? "Leave blank to let remote tmux choose a session." :
-                            "Use letters, numbers, underscores or hyphens.")
+                            "Use letters, numbers, periods, underscores or hyphens.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Connect and Attach to tmux") { choose(.tmux(session)) }
                         .disabled(!session.isEmpty && !SSHDestination.isName(session))

@@ -43,8 +43,8 @@ final class AppSettings {
     var restoreTmux: Bool {
         didSet { defaults?.set(restoreTmux, forKey: "restoreTmux") }
     }
-    var restoreSSH: Bool {
-        didSet { defaults?.set(restoreSSH, forKey: "restoreSSH") }
+    var sshRestore: SSHRestoreMode {
+        didSet { defaults?.set(sshRestore.rawValue, forKey: "sshRestore") }
     }
     var notifyCompletion: Bool {
         didSet { defaults?.set(notifyCompletion, forKey: "notifyCompletion") }
@@ -63,7 +63,9 @@ final class AppSettings {
         suggestHistory = defaults?.object(forKey: "suggestHistory") as? Bool ?? true
         blankOnLaunch = defaults?.bool(forKey: "blankOnLaunch") ?? false
         restoreTmux = defaults?.bool(forKey: "restoreTmux") ?? false
-        restoreSSH = defaults?.bool(forKey: "restoreSSH") ?? false
+        // The former toggle only authorized prompting, not opening a connection.
+        sshRestore = SSHRestoreMode(rawValue: defaults?.string(forKey: "sshRestore") ?? "")
+            ?? (defaults?.bool(forKey: "restoreSSH") == true ? .ask : .off)
         notifyCompletion = defaults?.object(forKey: "notifyCompletion") as? Bool ?? true
         let zoom = defaults?.integer(forKey: "pageZoom") ?? 100
         pageZoom = Self.zoomValues.contains(zoom) ? zoom : 100

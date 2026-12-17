@@ -27,8 +27,13 @@ struct SettingsView: View {
                         Toggle("Reattach to tmux sessions on restart", isOn: $settings.restoreTmux)
                         Text("Restores running sessions on the local default tmux server.")
                             .font(.caption).foregroundStyle(.secondary)
-                        Toggle("Offer to reconnect SSH sessions on restart", isOn: $settings.restoreSSH)
-                        Text("Saves SSH destinations and ports. Always asks before connecting. Both restore options exclude private workspaces.")
+                        Picker("SSH on restart", selection: $settings.sshRestore) {
+                            Text("Off").tag(SSHRestoreMode.off)
+                            Text("Ask before connecting").tag(SSHRestoreMode.ask)
+                            Text("Reconnect automatically").tag(SSHRestoreMode.automatic)
+                            Text("Reconnect and attach to tmux").tag(SSHRestoreMode.tmux)
+                        }
+                        Text(settings.sshRestore.description)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Section("Browsing") {

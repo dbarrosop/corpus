@@ -23,10 +23,16 @@ final class TerminalView: NSView {
     private var launchedSSH: SSHDestination?
     private weak var reconnectView: NSView?
 
-    init(directory: String, reattach: TmuxSession? = nil, tmux: Tmux? = nil, ssh: SSHDestination? = nil) {
+    init(directory: String, reattach: TmuxSession? = nil, tmux: Tmux? = nil, ssh: SSHRestoreMode.Startup = .local) {
         self.directory = directory
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
-        if let ssh, ssh.isValid, reattach == nil {
+        switch ssh {
+        case .local:
+            start(command: reattach.flatMap { tmux?.attachCommand($0) })
+        case .connect(let ssh, let command):
+            launchedSSH = ssh
+            start(command: command)
+        case .ask(let ssh):
             // No PTY, login shell or network access before an explicit choice.
             pendingSSH = ssh
             let host = NSHostingView(rootView: SSHReconnectView(destination: ssh) { [weak self] choice in
@@ -37,25 +43,24 @@ final class TerminalView: NSView {
             host.frame = bounds
             addSubview(host)
             reconnectView = host
-        } else {
-            start(command: reattach.flatMap { tmux?.attachCommand($0) })
         }
     }
 
     func resolveSSH(_ choice: SSHReconnectView.Choice) {
-        guard let ssh = pendingSSH else { return }
-        let command: String?
+        guard var ssh = pendingSSH else { return }
         switch choice {
-        case .local: command = nil
-        case .reconnect: command = ssh.command()
+        case .local: break
+        case .reconnect:
+            ssh.tmuxSession = nil
+            launchedSSH = ssh
         case .tmux(let name):
-            guard let attach = ssh.command(tmuxSession: name) else { return }
-            command = attach
+            ssh.tmuxSession = name
+            guard ssh.isValid else { return }
+            launchedSSH = ssh
         }
         pendingSSH = nil
         reconnectView?.removeFromSuperview()
-        if command != nil { launchedSSH = ssh }
-        start(command: command)
+        start(command: launchedSSH?.command())
         updateSize()
         window?.makeFirstResponder(self)
         if let surface { ghostty_surface_set_focus(surface, window?.firstResponder === self) }
@@ -120,11 +125,13 @@ final class TerminalView: NSView {
         return pid_t(exactly: ghostty_surface_foreground_pid(surface))
     }
 
-    // A confirmed reconnect runs ssh directly, including when it was given
-    // our fixed remote tmux command. Other SSH clients are identified by PID.
-    var sshProcess: (destination: SSHDestination?, pid: pid_t)? {
-        guard let foregroundGroup else { return nil }
-        return (launchedSSH, foregroundGroup)
+    // A reconnect runs ssh directly. Retain its target even if a checkpoint
+    // arrives before Ghostty has published the new foreground process group.
+    var sshProcess: SSHDestination.Source? {
+        if let launchedSSH, let surface, !ghostty_surface_process_exited(surface) {
+            return .launched(launchedSSH)
+        }
+        return foregroundGroup.map(SSHDestination.Source.foreground)
     }
 
     var needsConfirmation: Bool {

@@ -1,0 +1,63 @@
+name: Corpus
+options:
+  deploymentTarget:
+    macOS: '15.0'
+  createIntermediateGroups: true
+packages:
+  GRDB:
+    url: https://github.com/groue/GRDB.swift.git
+    exactVersion: 7.12.1
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    ARCHS: arm64
+    CODE_SIGN_IDENTITY: '-'
+    CODE_SIGN_STYLE: Manual
+    GENERATE_INFOPLIST_FILE: YES
+    ENABLE_APP_SANDBOX: NO
+targets:
+  Corpus:
+    platform: macOS
+    type: application
+    sources:
+      - Corpus
+      - path: .build/ghostty-src/zig-out/share/ghostty
+        type: folder
+        buildPhase: resources
+      - path: .build/ghostty-src/zig-out/share/terminfo
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: GRDB
+      - framework: .build/ghostty-src/macos/GhosttyKit.xcframework
+        embed: false
+      - sdk: Carbon.framework
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: libc++.tbd
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.corpus.browser
+        INFOPLIST_KEY_NSPrincipalClass: NSApplication
+        INFOPLIST_KEY_NSHumanReadableCopyright: Corpus
+        INFOPLIST_FILE: Info.plist
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+  CorpusTests:
+    platform: macOS
+    type: bundle.unit-test
+    sources: [Tests]
+    dependencies:
+      - target: Corpus
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.corpus.browser.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Corpus.app/Contents/MacOS/Corpus
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  Corpus:
+    build:
+      targets:
+        Corpus: all
+    test:
+      targets: [CorpusTests]

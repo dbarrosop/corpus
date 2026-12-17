@@ -1,0 +1,6 @@
+.build/
+.nhost-code/
+.DS_Store
+*.xcuserstate
+xcuserdata/
+Corpus.xcodeproj/

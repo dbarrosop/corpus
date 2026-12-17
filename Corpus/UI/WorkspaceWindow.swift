@@ -1,0 +1,127 @@
+import AppKit
+import WebKit
+
+final class WorkspaceWindow: NSWindow {
+    var onPane: ((UUID) -> Void)?
+    var onCycle: ((Int) -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            trackPane(contentView?.hitTest(event.locationInWindow))
+        }
+        super.sendEvent(event)
+    }
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let changed = super.makeFirstResponder(responder)
+        if changed { trackPane(firstResponder as? NSView) }
+        return changed
+    }
+
+    private func trackPane(_ view: NSView?) {
+        var current = view
+        while let child = current {
+            if let frame = child as? PaneFrame {
+                onPane?(frame.id)
+                break
+            }
+            current = child.superview
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // AppKit field editors can otherwise consume Control-Tab as focus
+        // traversal. No other Control sequences are reserved by the host.
+        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if event.keyCode == 48, flags == [.control] || flags == [.control, .shift], let onCycle {
+            onCycle(flags.contains(.shift) ? -1 : 1)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+@MainActor
+final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
+    let model: WorkspaceController
+    private let workspace: WorkspaceView
+    private let navigation: NavigationToolbar
+    private var acceptedClose = false
+    private var reportedError = false
+
+    init(model: WorkspaceController) {
+        self.model = model
+        workspace = WorkspaceView(model: model)
+        navigation = NavigationToolbar(model: model)
+        let window = WorkspaceWindow(contentRect: workspace.frame,
+                                     styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                     backing: .buffered, defer: false)
+        super.init(window: window)
+        window.contentView = workspace
+        window.contentMinSize = NSSize(width: 720, height: 420)
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.acceptsMouseMovedEvents = true
+        window.delegate = self
+        window.center()
+        navigation.attach(to: window)
+        window.onPane = { [weak model] in model?.focus($0) }
+        window.onCycle = { [weak model] in model?.cycle($0) }
+        model.onUpdate = { [weak self] in self?.update($0) }
+        model.onSaveError = { [weak self] in self?.report($0) }
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func start() {
+        window?.setFrameAutosaveName("Corpus.Main")
+        NSApp.mainMenu = makeMenu()
+        showWindow(nil)
+        model.showSelection()
+    }
+
+    private func update(_ change: WorkspaceController.Update) {
+        guard let window else { return }
+        switch change {
+        case .layout:
+            window.makeFirstResponder(nil)
+            workspace.canvas.show(model.session.tab, live: model.live)
+            if let view = model.active?.view { window.makeFirstResponder(view) }
+        case .sidebar:
+            workspace.needsLayout = true
+        case .focus:
+            workspace.canvas.highlight(model.session.tab?.focus)
+        case .status:
+            break
+        }
+        navigation.update(forceAddress: change == .focus || change == .layout)
+        let title = model.session.tab.map(model.title(for:)) ?? model.session.workspace.name
+        window.title = title
+        if change == .layout, model.browser?.address == "" { navigation.focusAddress() }
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        for pane in model.session.tab?.root.panes ?? [] {
+            if case let .terminal(view) = model.live[pane.id] { view.updateSize() }
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        acceptedClose = model.confirmClose()
+        return acceptedClose
+    }
+
+    func shouldTerminate() -> Bool { acceptedClose || model.confirmClose() }
+
+    private func report(_ error: Error) {
+        guard !reportedError else { return }
+        reportedError = true
+        let alert = NSAlert(error: error)
+        alert.messageText = "Could not save your Corpus session"
+        alert.runModal()
+    }
+
+    func focusAddress() {
+        if model.browser == nil { model.newBrowser() }
+        navigation.focusAddress()
+    }
+}

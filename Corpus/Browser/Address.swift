@@ -1,0 +1,34 @@
+import Foundation
+
+enum Address {
+    static func resolve(_ input: String) -> URL? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+
+        if text.contains("://") {
+            guard let url = URL(string: text), url.isWebAddress else { return nil }
+            return url
+        }
+
+        let authority = text.prefix { !"/?#".contains($0) }
+        let host = authority.prefix { $0 != ":" }.lowercased()
+        let local = host == "localhost" || host.hasSuffix(".localhost") ||
+            host == "127.0.0.1" || host == "0.0.0.0" || authority.hasPrefix("[::1]")
+        if !authority.contains(where: \.isWhitespace), !authority.contains("@"),
+           local || host.contains(".") || authority.hasPrefix("[") {
+            let scheme = local ? "http" : "https"
+            guard let url = URL(string: "\(scheme)://\(text)"), url.isWebAddress else { return nil }
+            return url
+        }
+        // Never reinterpret a pasted scripting URL as a navigation.
+        if ["javascript:", "data:", "file:", "about:"].contains(where: text.lowercased().hasPrefix) {
+            return nil
+        }
+        var search = URLComponents()
+        search.scheme = "https"
+        search.host = "duckduckgo.com"
+        search.queryItems = [URLQueryItem(name: "q", value: text)]
+        search.percentEncodedQuery = search.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return search.url
+    }
+}

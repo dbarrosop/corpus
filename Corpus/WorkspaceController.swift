@@ -1,0 +1,250 @@
+import AppKit
+import Observation
+import WebKit
+
+@MainActor @Observable
+final class WorkspaceController {
+    enum Update { case layout, focus, status, sidebar }
+
+    private(set) var session: Session {
+        didSet { scheduleSave() }
+    }
+    private var titles: [UUID: String] = [:]
+    @ObservationIgnored private(set) var live: [UUID: LivePane] = [:]
+    @ObservationIgnored private var closed: [(workspace: UUID, index: Int, tab: Tab)] = []
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private let store: SessionStore?
+    @ObservationIgnored var onUpdate: ((Update) -> Void)?
+    @ObservationIgnored var onSaveError: ((Error) -> Void)?
+
+    init(session: Session, store: SessionStore? = nil) {
+        self.session = session
+        self.store = store
+    }
+
+    var active: LivePane? { session.tab.flatMap { live[$0.focus] } }
+    var browser: BrowserSession? {
+        if case let .browser(browser) = active { return browser }
+        return nil
+    }
+    var canReopen: Bool { !closed.isEmpty }
+
+    func title(for tab: Tab) -> String {
+        if let name = tab.name ?? titles[tab.focus] { return name }
+        switch tab.current.content {
+        case .browser(let url): return url?.host ?? "New Tab"
+        case .terminal: return "Terminal"
+        }
+    }
+
+    // Restored tabs start lazily. After that, only an explicit close or a
+    // shell exit releases a pane, never a selection or layout update.
+    func showSelection() {
+        for pane in session.tab?.root.panes ?? [] where live[pane.id] == nil {
+            live[pane.id] = makeLive(pane)
+        }
+        onUpdate?(.layout)
+    }
+
+    private func makeLive(_ pane: Pane) -> LivePane {
+        let id = pane.id
+        let open: (URL) -> Void = { [weak self] url in
+            guard let self, self.session.tab?.root.panes.contains(where: { $0.id == id }) == true else { return }
+            self.newBrowser(url)
+        }
+        switch pane.content {
+        case let .browser(url):
+            let browser = BrowserSession(url: url)
+            browser.onOpen = open
+            browser.onChange = { [weak self, weak browser] in
+                guard let self, let browser else { return }
+                self.setTitle(browser.title, for: id)
+                if let url = browser.webView.url ?? browser.requestedURL, url.isWebAddress {
+                    self.updateContent(id, .browser(url))
+                }
+                if self.session.tab?.focus == id { self.onUpdate?(.status) }
+            }
+            return .browser(browser)
+        case let .terminal(directory):
+            let terminal = TerminalView(directory: directory)
+            terminal.onFocus = { [weak self] in self?.focus(id) }
+            terminal.onTitle = { [weak self] title in
+                self?.setTitle(title, for: id)
+                if self?.session.tab?.focus == id { self?.onUpdate?(.status) }
+            }
+            terminal.onDirectory = { [weak self] path in
+                guard let directory = TerminalView.validDirectory(path) else { return }
+                self?.updateContent(id, .terminal(directory: directory))
+            }
+            terminal.onOpen = open
+            terminal.onClose = { [weak self] alive in self?.closePane(id, confirm: alive) }
+            return .terminal(terminal)
+        }
+    }
+
+    private func setTitle(_ title: String, for id: UUID) {
+        let text = String(title.prefix(256)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = text.isEmpty ? nil : text
+        if titles[id] != value { titles[id] = value }
+    }
+
+    private func updateContent(_ id: UUID, _ content: PaneContent) {
+        guard session.panes.first(where: { $0.id == id })?.content != content else { return }
+        session.update(id, content: content)
+    }
+
+    func select(_ workspaceID: UUID, tab tabID: UUID? = nil) {
+        guard let group = session.workspaces.first(where: { $0.id == workspaceID }),
+              tabID == nil || group.tabs.contains(where: { $0.id == tabID }) else { return }
+        session.selectedWorkspace = workspaceID
+        session.workspace.expanded = true
+        session.workspace.selection = tabID ?? group.selection
+        showSelection()
+    }
+
+    func selectIndex(_ index: Int) {
+        let group = session.workspace
+        guard group.tabs.indices.contains(index) else { return }
+        select(group.id, tab: group.tabs[index].id)
+    }
+
+    func cycle(_ delta: Int) {
+        let group = session.workspace
+        guard let index = group.selectedIndex else { return }
+        selectIndex((index + delta + group.tabs.count) % group.tabs.count)
+    }
+
+    func focus(_ id: UUID) {
+        guard let tab = session.tab, tab.focus != id, tab.root.panes.contains(where: { $0.id == id }) else { return }
+        session.editTab { $0.focus = id }
+        onUpdate?(.focus)
+    }
+
+    func newBrowser(_ url: URL? = nil) {
+        session.workspace.insert(Tab(.browser(url)))
+        showSelection()
+    }
+
+    func newTerminal() {
+        let directory = session.workspace.directory ?? NSHomeDirectory()
+        session.workspace.insert(Tab(.terminal(directory: directory)))
+        showSelection()
+    }
+
+    func split(_ direction: SplitDirection, browser: Bool? = nil) {
+        guard let tab = session.tab else { return }
+        let directory: String
+        if case let .terminal(path) = tab.current.content { directory = path }
+        else { directory = session.workspace.directory ?? NSHomeDirectory() }
+        let web = browser ?? tab.current.content.isBrowser
+        session.editTab { $0.split(direction, adding: web ? .browser(nil) : .terminal(directory: directory)) }
+        showSelection()
+    }
+
+    func resize(_ id: UUID, fraction: Double) {
+        session.editTab { $0.root = $0.root.resizing(id, to: fraction) }
+    }
+
+    func closeActive() {
+        if let pane = session.tab?.focus { closePane(pane) }
+    }
+
+    private func closePane(_ id: UUID, confirm: Bool = true) {
+        guard !confirm || confirmClose([id]), let (group, tab) = session.location(of: id) else { return }
+        if !session.workspaces[group].tabs[tab].removePane(id) {
+            removeTab(group, tab)
+        } else {
+            release(id)
+            showSelection()
+        }
+    }
+
+    func closeTab(_ id: UUID) {
+        guard let group = session.workspaces.firstIndex(where: { $0.tabs.contains { $0.id == id } }),
+              let tab = session.workspaces[group].tabs.firstIndex(where: { $0.id == id }),
+              confirmClose(session.workspaces[group].tabs[tab].root.panes.map(\.id)),
+              session.workspaces[group].tabs.indices.contains(tab),
+              session.workspaces[group].tabs[tab].id == id else { return }
+        removeTab(group, tab)
+    }
+
+    private func removeTab(_ group: Int, _ index: Int) {
+        let tab = session.workspaces[group].remove(at: index)
+        closed.append((session.workspaces[group].id, index, tab))
+        if closed.count > 20 { closed.removeFirst() }
+        tab.root.panes.forEach { release($0.id) }
+        showSelection()
+    }
+
+    func reopen() {
+        guard let last = closed.popLast() else { return }
+        session.selectedWorkspace = last.workspace
+        session.workspace.insert(last.tab, at: last.index)
+        showSelection()
+    }
+
+    private func release(_ id: UUID) {
+        live.removeValue(forKey: id)?.close()
+        titles[id] = nil
+    }
+
+    func confirmClose(_ ids: [UUID]? = nil) -> Bool {
+        guard (ids ?? Array(live.keys)).contains(where: { live[$0]?.needsConfirmation == true }) else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Close running terminal sessions?"
+        alert.informativeText = "Any running processes in these panes will be stopped."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Close")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func toggleSidebar() {
+        session.sidebarHidden.toggle()
+        onUpdate?(.sidebar)
+    }
+
+    func resizeSidebar(_ width: Double) { session.sidebarWidth = width }
+
+    func toggleGroup(_ id: UUID) {
+        guard let index = session.workspaces.firstIndex(where: { $0.id == id }) else { return }
+        session.workspaces[index].expanded.toggle()
+    }
+
+    func addWorkspace(_ name: String) {
+        var group = Workspace(name: name)
+        group.insert(Tab(.browser(nil)))
+        session.workspaces.append(group)
+        select(group.id)
+    }
+
+    func renameWorkspace(_ id: UUID, name: String) {
+        guard let index = session.workspaces.firstIndex(where: { $0.id == id }) else { return }
+        session.workspaces[index].name = name
+    }
+
+    func renameTab(_ id: UUID, name: String) {
+        for (index, group) in session.workspaces.enumerated() {
+            if let tab = group.tabs.firstIndex(where: { $0.id == id }) {
+                session.workspaces[index].tabs[tab].name = name.isEmpty ? nil : name
+                onUpdate?(.status)
+                return
+            }
+        }
+    }
+
+    private func scheduleSave() {
+        guard let store else { return }
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard let self else { return }
+            store.schedule(self.session) { [weak self] error in self?.onSaveError?(error) }
+        }
+    }
+
+    func shutdown() {
+        saveTask?.cancel()
+        do { try store?.flush(session) } catch { onSaveError?(error) }
+        for id in Array(live.keys) { release(id) }
+    }
+}

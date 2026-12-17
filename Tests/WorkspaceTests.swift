@@ -1,0 +1,65 @@
+import AppKit
+import WebKit
+import XCTest
+@testable import Corpus
+
+final class WorkspaceTests: XCTestCase {
+    @MainActor
+    func testSwitchPreservesMixedLayout() async throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let original = model.session.selectedWorkspace
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer {
+            window.orderOut(nil)
+            model.shutdown()
+        }
+
+        let web = try XCTUnwrap(model.browser)
+        let webID = try XCTUnwrap(model.session.tab?.focus)
+        let tab = try XCTUnwrap(model.session.tab?.id)
+        web.webView.loadHTMLString("<title>Live</title><textarea>initial</textarea>", baseURL: nil)
+        for _ in 0..<100 where web.webView.title != "Live" {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(web.title, "Live")
+        _ = try await web.webView.evaluateJavaScript("document.querySelector('textarea').value = 'edited'")
+        model.split(.right, browser: false)
+        guard case let .terminal(terminal) = model.active else { return XCTFail("Missing terminal") }
+        let surface = try XCTUnwrap(terminal.surface)
+        let terminalID = try XCTUnwrap(model.session.tab?.focus)
+        XCTAssertTrue(window.firstResponder === terminal)
+        model.split(.below, browser: true)
+        XCTAssertEqual(model.session.tab?.root.panes.count, 3)
+        model.closeActive()
+        XCTAssertEqual(model.session.tab?.focus, terminalID)
+        model.renameTab(tab, name: "Code")
+        model.addWorkspace("Other")
+        XCTAssertNil(terminal.window)
+        XCTAssertNil(web.webView.window)
+        model.select(original)
+        XCTAssertTrue(window.firstResponder === terminal)
+        XCTAssertEqual(terminal.surface, surface)
+        XCTAssertGreaterThan(terminal.frame.width, 100)
+        XCTAssertGreaterThan(web.webView.frame.width, 100)
+        model.focus(webID)
+        XCTAssertTrue(model.browser === web)
+        let text = try await web.webView.evaluateJavaScript("document.querySelector('textarea').value")
+        XCTAssertEqual(text as? String, "edited")
+        XCTAssertEqual(model.session.tab?.name, "Code")
+        model.newBrowser()
+        XCTAssertEqual(model.session.workspace.tabs.count, 2)
+        model.cycle(-1)
+        XCTAssertTrue(model.browser === web)
+        model.cycle(1)
+        let closed = model.session.tab
+        model.closeActive()
+        XCTAssertTrue(model.browser === web)
+        model.reopen()
+        XCTAssertEqual(model.session.tab, closed)
+        model.toggleSidebar()
+        XCTAssertTrue(model.session.sidebarHidden)
+    }
+}

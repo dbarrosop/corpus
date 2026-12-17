@@ -57,6 +57,8 @@ final class CompactTabStrip: NSView {
         configure(more, symbol: "chevron.down", label: "Show All Tabs", action: #selector(showTabs))
         // A preferred width makes AppKit overflow the entire toolbar at
         // narrow sizes. With only a minimum the strip takes the free space.
+        NotificationCenter.default.addObserver(self, selector: #selector(faviconsChanged),
+                                               name: Favicons.didChange, object: nil)
         NSLayoutConstraint.activate([widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
                                      heightAnchor.constraint(equalToConstant: 28)])
     }
@@ -109,6 +111,8 @@ final class CompactTabStrip: NSView {
         }
     }
 
+    @objc private func faviconsChanged() { needsLayout = true }
+
     @objc private func newTab() {
         if NSApp.currentEvent?.modifierFlags.contains(.option) == true { model.newTerminal() }
         else { model.newBrowser() }
@@ -119,7 +123,8 @@ final class CompactTabStrip: NSView {
         let workspace = model.session.workspace
         for tab in workspace.tabs {
             let item = menu.addItem(withTitle: model.title(for: tab), action: #selector(selectTab(_:)), keyEquivalent: "")
-            item.image = NSImage(systemSymbolName: tab.toolbarSymbol, accessibilityDescription: nil)
+            item.image = tab.isSplit || tab.isPinned ? nil : Favicons.shared.image(for: tab.current.content.pageURL)?.sized(16)
+            if item.image == nil { item.image = NSImage(systemSymbolName: tab.toolbarSymbol, accessibilityDescription: nil) }
             item.target = self
             item.representedObject = tab.id
             item.state = tab.id == workspace.selection ? .on : .off
@@ -148,6 +153,7 @@ private final class CompactTabView: NSView {
     private var title: String?
     private var symbol: String?
     private var pinned = false
+    private weak var site: NSImage?
     private var hovered = false {
         didSet {
             if field != nil, let tab = model.session.tab { update(tab) }
@@ -168,7 +174,14 @@ private final class CompactTabView: NSView {
             control.target = self
             addSubview(control)
         }
-        button.font = .systemFont(ofSize: 12, weight: .medium)
+        button.font = .systemFont(ofSize: 12, weight: .regular)
+        // A dynamic color so the tint follows light/dark switches.
+        if field == nil {
+            button.contentTintColor = NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    ? NSColor(white: 1, alpha: 0.68) : NSColor(white: 0, alpha: 0.62)
+            }
+        }
         button.lineBreakMode = .byTruncatingTail
         button.imagePosition = field == nil ? .imageLeading : .imageOnly
         button.imageHugsTitle = true
@@ -193,18 +206,26 @@ private final class CompactTabView: NSView {
         let loading = browser?.webView.isLoading == true
         let icon = loading ? "stop.fill" : (browser != nil && hovered ? "arrow.clockwise" : tab.toolbarSymbol)
         let action = browser == nil ? nil : (loading ? "Stop Loading" : "Reload Page")
-        guard id != tab.id || self.title != title || symbol != icon || pinned != tab.isPinned ||
+        let site = tab.isSplit || tab.isPinned ? nil : Favicons.shared.image(for: tab.current.content.pageURL)
+        guard id != tab.id || self.title != title || symbol != icon || pinned != tab.isPinned || site !== self.site ||
                 button.toolTip != (action ?? title) else { return }
         id = tab.id
         self.title = title
         pinned = tab.isPinned
         symbol = icon
-        button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+        self.site = site
+        button.image = favicon(for: tab, symbol: icon) ?? NSImage(systemSymbolName: icon, accessibilityDescription: nil)
         button.title = field == nil ? " " + title : ""
         button.toolTip = action ?? title
         button.setAccessibilityLabel(action ?? ((pinned ? "Pinned tab: " : "Tab: ") + title))
         close.setAccessibilityLabel("Close " + title)
         needsLayout = true
+    }
+
+    /// Reload and Stop replace the icon on hover or while loading.
+    private func favicon(for tab: Tab, symbol: String) -> NSImage? {
+        guard let site, symbol == tab.toolbarSymbol else { return nil }
+        return site.sized(14)
     }
 
     override func layout() {
@@ -216,7 +237,7 @@ private final class CompactTabView: NSView {
             let height = field.intrinsicContentSize.height
             field.frame = NSRect(x: 28, y: floor((bounds.height - height) / 2),
                                  width: max(0, bounds.width - 56), height: height)
-            progress?.frame = NSRect(x: 10, y: 1, width: max(0, bounds.width - 20), height: 2)
+            progress?.frame = NSRect(x: 12, y: 1, width: max(0, bounds.width - 24), height: 2)
         } else {
             let inset: CGFloat = close.isHidden ? 6 : 27
             button.frame = NSRect(x: 6, y: 0, width: max(0, bounds.width - 6 - inset), height: bounds.height)
@@ -224,17 +245,21 @@ private final class CompactTabView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if field != nil || hovered {
-            let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
-            (field == nil ? NSColor.labelColor.withAlphaComponent(0.08) : .controlBackgroundColor).setFill()
+        let rect = bounds.insetBy(dx: 2, dy: 1)
+        let pill = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+        if field != nil {
+            // The address: a quiet inset well rather than a bordered capsule.
+            let editing = field?.currentEditor() != nil
+            NSColor.labelColor.withAlphaComponent(editing ? 0.06 : 0.1).setFill()
             pill.fill()
-            if field != nil {
-                NSColor.separatorColor.setStroke()
+            if editing {
+                NSColor.controlAccentColor.withAlphaComponent(0.6).setStroke()
+                pill.lineWidth = 1.5
                 pill.stroke()
             }
-        } else {
-            NSColor.separatorColor.setFill()
-            NSRect(x: bounds.maxX - 1, y: 7, width: 1, height: bounds.height - 14).fill()
+        } else if hovered {
+            NSColor.labelColor.withAlphaComponent(0.06).setFill()
+            pill.fill()
         }
     }
 

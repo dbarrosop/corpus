@@ -32,6 +32,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         super.init()
         configure(sidebar, "sidebar.left", "Toggle Sidebar", #selector(toggleSidebar))
         picker.isBordered = false
+        picker.font = .systemFont(ofSize: 13, weight: .medium)
         picker.lineBreakMode = .byTruncatingTail
         picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         picker.widthAnchor.constraint(lessThanOrEqualToConstant: 136).isActive = true
@@ -82,6 +83,10 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         address.view = tabs
         address.label = "Tabs and Address"
         address.visibilityPriority = .high
+        // Tabs sit directly on the title bar. A glass capsule behind the
+        // whole strip would put the address pill inside a second pill.
+        address.isBordered = false
+        workspace.isBordered = false
         bar.displayMode = .iconOnly
         bar.delegate = self
     }
@@ -89,11 +94,18 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     private func configure(_ item: NSToolbarItem, _ icon: String, _ label: String, _ action: Selector?) {
         item.label = label
         item.toolTip = label
-        item.image = NSImage(systemSymbolName: icon, accessibilityDescription: label)
+        item.image = Self.symbol(icon, label)
         item.target = self
         item.action = action
         item.autovalidates = false
-        item.isBordered = true
+        item.isBordered = false
+    }
+
+    /// Borderless toolbar glyphs: light and small so the bar reads as
+    /// chrome around the tabs, not a row of buttons.
+    private static func symbol(_ name: String, _ label: String) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
     }
 
     func attach(to window: NSWindow) {
@@ -144,7 +156,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
                 item.target = self
                 item.action = #selector(invokeExtension(_:))
                 item.autovalidates = false
-                item.isBordered = true
+                item.isBordered = false
                 return (package.id, item)
             }
             if let index = bar.items.firstIndex(of: address) {
@@ -221,7 +233,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         let saved = url.flatMap { model.library.bookmark($0, in: model.profile) } != nil
         bookmark.isEnabled = !model.profile.isPrivate && url?.isWebAddress == true
         bookmark.toolTip = saved ? "Remove Bookmark" : "Bookmark Page"
-        bookmark.image = NSImage(systemSymbolName: saved ? "star.fill" : "star", accessibilityDescription: bookmark.toolTip)
+        bookmark.image = Self.symbol(saved ? "star.fill" : "star", bookmark.toolTip ?? "")
         back.isEnabled = session?.webView.canGoBack == true
         forward.isEnabled = session?.webView.canGoForward == true
         split.isEnabled = model.session.tab != nil
@@ -277,7 +289,12 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         suggestions.show(model.library.suggestions(for: editor.string, in: model.profile), below: field)
     }
 
-    func controlTextDidEndEditing(_ notification: Notification) { suggestions.dismiss() }
+    func controlTextDidBeginEditing(_ notification: Notification) { field.superview?.needsDisplay = true }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        suggestions.dismiss()
+        field.superview?.needsDisplay = true
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard !textView.hasMarkedText() else { return false }

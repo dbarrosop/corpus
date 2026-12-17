@@ -102,11 +102,13 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         workspace = WorkspaceView(model: model)
         navigation = NavigationToolbar(model: model)
         let window = WorkspaceWindow(contentRect: workspace.frame,
-                                     styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                     styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                      backing: .buffered, defer: false)
         super.init(window: window)
         window.contentView = workspace
         window.contentMinSize = NSSize(width: 720, height: 420)
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.acceptsMouseMovedEvents = true

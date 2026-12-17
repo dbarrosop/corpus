@@ -9,9 +9,9 @@ struct Sidebar: View {
             HStack(spacing: 6) {
                 createButton("New Tab", symbol: "plus", shortcut: "⌘T") { model.newBrowser() }
                     .modifier(SidebarDrop(model: model, target: .workspace(model.session.selectedWorkspace)))
-                createButton("Terminal", symbol: "terminal", shortcut: "⌥⌘T") { model.newTerminal() }
+                createButton("Terminal", symbol: "apple.terminal", shortcut: "⌥⌘T") { model.newTerminal() }
             }
-            .padding(10)
+            .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 8)
 
             GeometryReader { area in
                 ScrollViewReader { reader in
@@ -31,36 +31,40 @@ struct Sidebar: View {
                 }
             }
 
-            Divider()
-            Menu {
-                ForEach(model.session.profiles) { profile in
-                    Button(profile.name) { model.activateProfile(profile) }
-                }
-                Divider()
-                Button("Private Browsing") { model.activateProfile(.ephemeral) }
-                Button("New Profile…") {
-                    if let name = NamePrompt.ask("New Browser Profile", value: "", accept: "Create"), !name.isEmpty {
-                        model.createProfile(name)
+            HStack(spacing: 4) {
+                Menu {
+                    ForEach(model.session.profiles) { profile in
+                        Button(profile.name) { model.activateProfile(profile) }
                     }
+                    Divider()
+                    Button("Private Browsing") { model.activateProfile(.ephemeral) }
+                    Button("New Profile…") {
+                        if let name = NamePrompt.ask("New Browser Profile", value: "", accept: "Create"), !name.isEmpty {
+                            model.createProfile(name)
+                        }
+                    }
+                } label: {
+                    Label(model.profile.name, systemImage: model.profile.isPrivate ? "eye.slash" : "person.crop.circle")
+                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 }
-            } label: {
-                Label(model.profile.name, systemImage: model.profile.isPrivate ? "eye.slash" : "person.crop.circle")
-                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .menuStyle(.borderlessButton)
-            .padding(.horizontal, 12).padding(.top, 12)
-            .help("Switch Browser Profile")
-            Button {
-                if let name = NamePrompt.ask("New Workspace", value: "", accept: "Create"), !name.isEmpty {
-                    model.addWorkspace(name)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .padding(.horizontal, 8).frame(height: 28)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .help("Switch Browser Profile")
+                Button {
+                    if let name = NamePrompt.ask("New Workspace", value: "", accept: "Create"), !name.isEmpty {
+                        model.addWorkspace(name)
+                    }
+                } label: {
+                    Image(systemName: "plus.rectangle.on.folder")
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
                 }
-            } label: {
-                Label("New Workspace", systemImage: "plus.rectangle.on.folder")
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                .buttonStyle(SidebarIconButtonStyle())
+                .help("New Workspace")
+                .accessibilityLabel("New Workspace")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .padding(13)
+            .padding(.horizontal, 10).padding(.vertical, 10)
         }
         .font(.system(size: 13))
         .environment(dropState)
@@ -96,32 +100,34 @@ struct Sidebar: View {
         Button(action: action) {
             Label(label, systemImage: symbol).frame(maxWidth: .infinity)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.regular)
+        .buttonStyle(SidebarCreateButtonStyle())
         .help("\(label) (\(shortcut))")
     }
 
     private func groupHeader(_ group: Workspace) -> some View {
         HStack(spacing: 5) {
             Button { model.toggleGroup(group.id) } label: {
-                Image(systemName: group.expanded ? "chevron.down" : "chevron.right")
-                    .frame(width: 14, height: 22).contentShape(Rectangle())
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .bold))
+                    .rotationEffect(.degrees(group.expanded ? 90 : 0))
+                    .animation(.snappy(duration: 0.18), value: group.expanded)
+                    .frame(width: 14, height: 24).contentShape(Rectangle())
             }
             .accessibilityLabel((group.expanded ? "Collapse " : "Expand ") + group.name)
             Button { model.select(group.id) } label: {
                 HStack {
-                    Text(group.name).fontWeight(.semibold).lineLimit(1)
+                    Text(group.name.uppercased()).fontWeight(.semibold).tracking(0.6).lineLimit(1)
                     Spacer()
-                    Text("\(group.tabs.count)").foregroundStyle(.tertiary).monospacedDigit()
+                    Text("\(group.tabs.count)").foregroundStyle(.secondary).monospacedDigit()
                 }
                 .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
-        .font(.system(size: 12))
-        .foregroundStyle(model.session.selectedWorkspace == group.id ? Color.primary : .secondary)
+        .font(.system(size: 10.5))
+        .foregroundStyle(model.session.selectedWorkspace == group.id ? Color.primary.opacity(0.75) : Color.secondary)
         .padding(.horizontal, 6)
-        .padding(.top, 6)
+        .padding(.top, 12).padding(.bottom, 2)
         .modifier(SidebarDrop(model: model, target: .workspace(group.id)))
         .contextMenu {
             Text("Profile: " + model.session.profile(for: group).name)
@@ -170,8 +176,7 @@ private struct TabRow: View {
             }
             Button { model.select(group.id, tab: tab.id) } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: tab.isSplit ? "rectangle.split.2x1" : tab.current.content.isBrowser ? "globe" : "terminal")
-                        .foregroundStyle(active ? Color.accentColor : .secondary).frame(width: 16)
+                    PaneIcon(content: tab.current.content, split: tab.isSplit, active: active)
                     Text(title).fontWeight(tab.isSplit ? .medium : .regular).lineLimit(1)
                     Spacer(minLength: 0)
                     if !tab.showsPanes, let exit = model.completion(in: tab) {
@@ -207,8 +212,8 @@ private struct TabRow: View {
         .padding(.leading, 9)
         .padding(.trailing, 5)
         .frame(height: 32)
-        .background(active && !tab.showsPanes ? Color.accentColor.opacity(0.16) : Color.primary.opacity(hovering ? 0.06 : 0),
-                    in: RoundedRectangle(cornerRadius: 7))
+        .background { SidebarRowBackground(active: active && !tab.showsPanes, hovering: hovering) }
+        .padding(.vertical, 1)
         .onHover { hovering = $0 }
         .help(title)
         .draggable(LayoutItem.tab(tab.id))
@@ -264,8 +269,7 @@ private struct SidebarPaneRow: View {
         HStack(spacing: 4) {
             Button { model.selectPane(pane.id) } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: pane.content.isBrowser ? "globe" : "terminal")
-                        .frame(width: 15).foregroundStyle(active ? Color.accentColor : .secondary)
+                    PaneIcon(content: pane.content, split: false, active: active)
                     Text(title).lineLimit(1)
                     Spacer(minLength: 0)
                     if let exit = model.completion(for: pane) { CompletionMark(exit: exit) }
@@ -289,8 +293,7 @@ private struct SidebarPaneRow: View {
         .font(.system(size: 12))
         .padding(.leading, 8).padding(.trailing, 5)
         .frame(height: 28)
-        .background(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(hovering ? 0.06 : 0),
-                    in: RoundedRectangle(cornerRadius: 6))
+        .background { SidebarRowBackground(active: active, hovering: hovering) }
         .onHover { hovering = $0 }
         .help(title)
         .draggable(item)
@@ -335,5 +338,78 @@ enum NamePrompt {
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         return field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// The selected row is a raised card on the sidebar material.
+private struct SidebarRowBackground: View {
+    let active: Bool
+    let hovering: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        if active {
+            // White card in light mode; a clearly lifted tone in dark mode.
+            shape.fill(scheme == .dark ? Color.white.opacity(0.14) : Color.white)
+                .overlay(shape.strokeBorder(Color.primary.opacity(scheme == .dark ? 0.1 : 0.06)))
+                .shadow(color: .black.opacity(scheme == .dark ? 0.25 : 0.1), radius: 1.5, y: 1)
+        } else {
+            shape.fill(Color.primary.opacity(hovering ? 0.07 : 0))
+        }
+    }
+}
+
+private struct SidebarCreateButtonStyle: ButtonStyle {
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.primary.opacity(0.85))
+            .frame(height: 30)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.14 : hovering ? 0.1 : 0.07),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct SidebarIconButtonStyle: ButtonStyle {
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.secondary)
+            .background(Color.primary.opacity(configuration.isPressed ? 0.12 : hovering ? 0.06 : 0),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .onHover { hovering = $0 }
+    }
+}
+
+/// The site's favicon when known, otherwise a symbol for the pane type.
+private struct PaneIcon: View {
+    let content: PaneContent
+    let split: Bool
+    let active: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Group {
+            if !split, let image = Favicons.shared.image(for: content.pageURL) {
+                let plated = scheme == .dark && Favicons.shared.isDark(image)
+                Image(nsImage: image).resizable().interpolation(.high)
+                    .frame(width: plated ? 11 : 14, height: plated ? 11 : 14)
+                    .frame(width: 15, height: 15)
+                    .background(plated ? Color(white: 0.92) : .clear,
+                                in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            } else {
+                Image(systemName: split ? "rectangle.split.2x1" : content.isBrowser ? "globe" : "terminal")
+                    .font(.system(size: 12))
+                    .foregroundStyle(active ? Color.accentColor : .secondary)
+            }
+        }
+        .frame(width: 16, height: 16)
     }
 }

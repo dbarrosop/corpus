@@ -222,6 +222,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         finishedGET = pendingGET
         pendingGET = false
         if let url = webView.url, url.isWebAddress { onVisit?(url) }
+        Favicons.shared.refresh(from: webView, isPrivate: context.profile.isPrivate)
         onChange?()
     }
 

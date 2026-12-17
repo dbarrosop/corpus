@@ -9,6 +9,26 @@ final class FindBar: NSView, NSSearchFieldDelegate {
     override init(frame: NSRect) {
         super.init(frame: frame)
         isHidden = true
+        // A floating HUD card over the page's top-right corner.
+        let material = NSVisualEffectView(frame: bounds)
+        material.material = .popover
+        material.blendingMode = .withinWindow
+        material.state = .active
+        material.autoresizingMask = [.width, .height]
+        material.wantsLayer = true
+        material.layer?.cornerRadius = 10
+        material.layer?.cornerCurve = .continuous
+        material.layer?.masksToBounds = true
+        material.layer?.borderWidth = 1
+        material.layer?.borderColor = NSColor.separatorColor.cgColor
+        addSubview(material)
+        wantsLayer = true
+        shadow = NSShadow()
+        layer?.shadowOpacity = 0.18
+        layer?.shadowRadius = 12
+        layer?.shadowOffset = CGSize(width: 0, height: -3)
+        field.controlSize = .regular
+        field.focusRingType = .none
         field.placeholderString = "Find in page"
         field.setAccessibilityLabel("Find in page")
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -20,14 +40,22 @@ final class FindBar: NSView, NSSearchFieldDelegate {
                                 target: self, action: #selector(previousMatch))
         let next = NSButton(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Next")!,
                             target: self, action: #selector(nextMatch))
-        let done = NSButton(title: "Done", target: self, action: #selector(finish))
+        let done = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Done")!,
+                            target: self, action: #selector(finish))
+        done.toolTip = "Done (Esc)"
+        for button in [previous, next, done] {
+            button.isBordered = false
+            button.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+            button.contentTintColor = .secondaryLabelColor
+            button.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        }
         let stack = NSStackView(views: [field, result, previous, next, done])
         stack.spacing = 5
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }

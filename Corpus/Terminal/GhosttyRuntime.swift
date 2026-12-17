@@ -69,6 +69,10 @@ final class GhosttyRuntime {
                 guard let raw = action.action.pwd.pwd else { return false }
                 let path = String(cString: raw)
                 DispatchQueue.main.async { [weak terminal] in terminal?.onDirectory?(path) }
+            case GHOSTTY_ACTION_COMMAND_FINISHED:
+                let status = action.action.command_finished.exit_code
+                let duration = action.action.command_finished.duration
+                DispatchQueue.main.async { [weak terminal] in terminal?.onCommandFinished?(status, duration) }
             case GHOSTTY_ACTION_OPEN_URL:
                 // Return true even for blocked targets. Returning false tells
                 // Ghostty to fall back to the platform's external URL opener.

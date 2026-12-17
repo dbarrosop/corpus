@@ -47,6 +47,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     let workspace: WorkspaceView
     var libraryPanel: NSPanel?
     var sourcePanel: NSPanel?
+    var commandPalette: CommandPalette?
+    var developerPanel: DeveloperTools?
     private let navigation: NavigationToolbar
     private var acceptedClose = false
     private var reportedError = false
@@ -69,6 +71,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         navigation.attach(to: window)
         navigation.onBookmark = { [weak self] in self?.toggleBookmark() }
         navigation.openLibrary = { [weak self] section in self?.showLibrary(section) }
+        model.onNavigation = { [weak self] in self?.closePageTools() }
         model.onDownload = { [weak self] in self?.showLibrary(.downloads, focus: false) }
         window.onPane = { [weak model] in model?.focus($0) }
         window.onCycle = { [weak model] in model?.cycle($0) }
@@ -87,14 +90,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private func update(_ change: WorkspaceController.Update) {
         guard let window else { return }
         if change == .focus || change == .layout {
+            commandPalette?.orderOut(nil)
             workspace.findBar.dismiss()
-            sourcePanel?.close()
-            sourcePanel = nil
+            closePageTools()
         }
         switch change {
         case .layout:
             window.makeFirstResponder(nil)
-            workspace.canvas.show(model.session.tab, live: model.live)
+            workspace.canvas.show(model.visibleTab, live: model.live)
             if let view = model.active?.view { window.makeFirstResponder(view) }
         case .sidebar:
             workspace.needsLayout = true
@@ -119,10 +122,18 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private func closePageTools() {
+        sourcePanel?.close()
+        sourcePanel = nil
+        developerPanel?.close()
+        developerPanel = nil
+    }
+
     func windowWillClose(_ notification: Notification) {
         navigation.dismissSuggestions()
+        commandPalette?.orderOut(nil)
         libraryPanel?.close()
-        sourcePanel?.close()
+        closePageTools()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

@@ -1,6 +1,6 @@
 # Corpus
 
-A native, single-window developer browser for Apple Silicon Macs. Phase 2 uses real WKWebViews and Ghostty's embedded Metal terminal, including mixed, resizable split panes. It is an ad-hoc signed development build, **not** a notarized daily-browser release.
+A native, single-window developer browser for Apple Silicon Macs. Phase 3 uses real WKWebViews and Ghostty's embedded Metal terminal, including mixed, resizable split panes. It is an ad-hoc signed development build, **not** a notarized daily-browser release.
 
 ## Build and run
 
@@ -22,6 +22,11 @@ make run
 | --- | --- |
 | ⌘T / ⌥⌘T | New browser / terminal tab |
 | ⌘L | Focus location; from a terminal, open a browser tab |
+| ⌘K | Search tabs, workspaces and commands |
+| ⌘O | Open project folder |
+| ⌥⌘[ / ⌥⌘] | Focus previous / next pane |
+| ⇧⌘Return | Zoom focused pane / restore split layout |
+| ⇧⌘J / ⌥⌘R | Developer tools / reload from origin |
 | ⌘R | Reload page; use the stop button during loading |
 | ⌘F / ⌘G / ⇧⌘G | Find / next / previous (Escape to dismiss) |
 | ⌘B / ⇧⌘B | Add or remove a bookmark / show bookmarks |
@@ -41,6 +46,57 @@ Enter HTTP(S) addresses, hostnames, localhost ports or a DuckDuckGo query. Local
 
 The address bar suggests up to six recently visited URLs from the current profile as you type. Use ↑/↓ then Return, or click a match to open it. Tab fills in the selected or first suggestion without navigating. Escape dismisses the list. Return without a selection still uses your typed address or search. Matching is local and disabled in private browsing.
 
+## Organizing a workspace
+
+- Drag a sidebar tab onto the top or bottom half of another row to insert it before or after that tab. Drop on a workspace heading to append, even when collapsed. The tab menu also offers **Move to Workspace**. Moves are limited to workspaces sharing a browser profile; no private or authenticated session is transplanted to another profile.
+- **Pin Tab** in File or the tab menu keeps the tab at the top of its workspace. Drops and reopening respect the pinned/unpinned boundary. ⌘W can close a split but not the last pane of a pin. Use the tab menu to explicitly close the whole pin, or unpin it first.
+- To combine two live layouts, select the destination pane and right-click an unpinned sibling tab → **Join to Right of Active Pane** or **Join Below Active Pane**. View → **Rotate Split** or **Swap Sides** edits the focused pane’s nearest divider, **Balance All Splits** resets ratios, and **Move Pane to New Tab** detaches a live leaf. Zoom is temporary; the full tree is always saved.
+- **⌘K** searches open tabs (including hosts), workspace names and currently available menu commands. Type one or more words, use ↑/↓ and Return, click a result, or press Escape. Private and regular tab results are kept separate. The palette never executes shell text.
+
+## Projects and CLI
+
+Choose **File → Open Project Folder…** in a persistent profile. A plain folder starts a workspace with a terminal there. New terminal tabs use the workspace root; splitting a terminal inherits its last reported directory. **Reveal Workspace Folder** opens the root in Finder. Opening an existing project switches to it without replacing the live layout or re-reading configuration.
+
+A folder may contain a [`.corpus.json` configuration](Docs/project-example.json). On first import, review the sites and terminal folders and approve the layout. There is no background discovery or automatic command execution. A minimal file:
+
+```json
+{
+  "name": "Frontend",
+  "tabs": [
+    {
+      "name": "Preview", "pinned": true,
+      "layout": {
+        "split": "right", "fraction": 0.4,
+        "children": [{"terminal": "."}, {"url": "http://localhost:3000"}]
+      }
+    }
+  ]
+}
+```
+
+Each layout is a terminal directory relative to the project, an HTTP(S) URL without credentials, or a `right` or `below` split with two child layouts. Fractions default to 0.5 (allowed: 0.05–0.95). Folders must exist inside the resolved root. Limits: one regular file of up to 64 KiB, 1–32 tabs, 16 panes per tab, eight levels of splits. Pinning determines initial order. Configuration is a starting template, not a live synchronization mechanism. Unknown keys are ignored; no shell, scripts, environment variables or native browser capabilities are accepted. Use only trusted folders: normal login-shell startup files and directory hooks still run and websites use the selected profile’s cookies.
+
+The build also creates the native `corpus` executable beside the app. In the repository root:
+
+```sh
+make build
+export PATH="$PWD/.build/DerivedData/Build/Products/Debug:$PATH"
+corpus --help
+corpus list                         # persistent workspaces
+corpus workspace "Project Alpha"    # select or create by exact name
+corpus project .                    # open the current directory
+corpus terminal . --below           # also accepts --right
+corpus open localhost:3000 --right  # omit the split option for a new tab
+```
+
+The client launches Corpus if needed. Project and terminal paths default to the caller’s working directory; browser and terminal requests target the current workspace. Duplicate workspace names are rejected. The app and client exchange bounded JSON over a mode-0600 Unix socket in the macOS user’s private temporary directory and verify peer UIDs. Other processes running as your user can also invoke these actions. There is no TCP port, URL scheme, shell command or terminal-input API. Avoid putting secrets in CLI arguments, which may be visible to local processes or saved in shell history.
+
+## Terminal and browser integrations
+
+- Use Ghostty’s link gesture to open an HTTP(S) URL in a new tab. **Develop → Open Selected URL Beside Terminal** opens the selected address on the right. **Open Local Server Beside Terminal…** suggests loopback origins with ports from the visible terminal; choose one or type your own. No output is monitored, persisted or automatically opened.
+- ⌥⌘-click a web link to open it beside its source. **Copy Page URL as cURL** copies a shell-quoted GET command for the current address, including any query string. It does not copy headers or cookies, replay a POST or type into a shell.
+- With compatible Ghostty shell integration, commands lasting at least ten seconds mark unfocused terminals in the sidebar until focused. If Corpus is inactive it requests Dock attention. No command text or output is included.
+
 ## Browser features
 
 - **Profiles:** Browser → Profiles and Website Settings opens the browser library. Creating a profile opens a new workspace with its own persistent WebKit data store. Additional workspaces created under that profile share its cookies, history, bookmarks and rules. Switching profiles selects an existing workspace rather than moving open tabs or replaying requests in another account. Phase 1 workspaces retain the original default store. Clear Website Data removes site storage for the active profile; reload open pages afterwards.
@@ -48,14 +104,14 @@ The address bar suggests up to six recently visited URLs from the current profil
 - **History and bookmarks:** The star saves or removes a bookmark. Use the book button to search and open records, delete individual entries, or clear this profile’s history. History keeps the most recent visit to up to 1,000 distinct sanitized locations per profile. Records use host/path and optional user-entered bookmark names, not site-supplied page titles. Clearing the history list is separate from site data, active and recently closed tabs, and recovery snapshots.
 - **Downloads:** WebKit handles explicit downloads and attachments, including responses that cannot display inline. Choose a new destination in the native save dialog. Use the download button for progress, cancellation, failure details and Reveal in Finder. Downloads are never opened automatically, existing files are not overwritten and resume data is not persisted. The list is per profile and lasts for the running application.
 - **Permissions and filtering:** Under Profiles choose whether camera and microphone requests are blocked or left to WebKit and macOS consent. Location controls require the macOS 27 SDK and runtime. Only a visible, same-origin main frame on HTTPS or loopback can request these permissions through the delegates. Uploads use an explicit system chooser. Content blocking is opt-in. Edit the initial sample list or enter up to 500 hostnames, one per line. Apply compiles native WebKit rules for the domains and subdomains; reload existing pages. These are domain filters, not a maintained ad-block subscription. Disable filtering for troubleshooting sign-in.
-- **Developer tools:** Develop → Allow Web Inspector makes only the focused pane inspectable until disabled or closed. In Safari enable developer features under Settings → Advanced, then select the Corpus page in Develop. Public WKWebView APIs do not open Safari’s inspector directly. View Page DOM shows a read-only snapshot of the live document (first two million characters), not the original response bytes.
+- **Developer tools:** ⇧⌘J opens a native panel for the active page. Overview reports DOM and navigation metrics. Resources shows the last 500 available Resource Timing entries without query strings or fragments; this is not a network proxy, and cache or cross-origin rules may hide values. Refresh to resample. Console → Run evaluates JavaScript in the actual page, with its privileges; only run trusted code. This is a scratch console, not a capture of existing console.log output. Closing, changing panes or starting a navigation clears its transcript. Develop → Allow Web Inspector makes only the focused pane inspectable until disabled or closed. In Safari enable developer features under Settings → Advanced, then select the Corpus page in Develop. Public WKWebView APIs do not open Safari’s inspector directly. View Page DOM shows a read-only snapshot of the live document (first two million characters), not the original response bytes.
 - **Recovery:** An interrupted run or invalid current snapshot triggers Restore or Start with Blank Tab. The latter keeps previous tabs dormant. SQLite retains a previous distinct layout for fallback. Up to 20 closed whole tabs are recoverable with ⇧⌘T across launches; closing a single split is not a whole-tab close. A terminated web process can be reloaded with ⌘R. Relaunch restores safe locations, not complete page state, form submissions, popup relationships or running processes.
 
 ## Architecture and data boundaries
 
 - **Corpus/Domain** contains Codable value state. Each tab owns a recursive binary layout with stable pane/split IDs, divider proportions and a focused leaf. Workspaces independently remember their selected tabs. Removing a leaf promotes its sibling.
 - **WorkspaceController** is the main-actor owner of live panes by ID. Tabs are materialized on first selection after launch. **UI/PaneCanvas.swift** positions flat native view siblings from the tree. Inactive instances are detached, not destroyed. Their shell, scrollback, page DOM, scroll position and history are retained subject to WebKit's own process lifecycle. Switching does not issue a reload. SwiftUI owns the observed sidebar; AppKit owns the window, toolbar, native responder chain and commands.
-- **Browser** has no script-message bridge, native shell bindings, or custom execution URL schemes. Only HTTP(S) destinations or blank WebKit popup pages can open new browser views. The web-content-only ATS exception permits plain HTTP developer sites; it does not relax TLS validation. WebKit manages site data. **Terminal** owns all Ghostty ABI calls. Copy and paste are explicit AppKit actions; terminal-origin clipboard requests are blocked, and control-character pastes prompt. HTTP(S) terminal links open in a browser. No project configuration files are read or run. The app is unsandboxed so shells run with your normal user permissions. Your own Ghostty configuration and shell startup files are trusted.
+- **Browser** has no script-message bridge, native shell bindings, or custom execution URL schemes. Only HTTP(S) destinations or blank WebKit popup pages can open new browser views. The web-content-only ATS exception permits plain HTTP developer sites; it does not relax TLS validation. WebKit manages site data. **Terminal** owns all Ghostty ABI calls. Copy and paste are explicit AppKit actions; terminal-origin clipboard requests are blocked, and control-character pastes prompt. HTTP(S) terminal links open in a browser. Project configuration is read only when explicitly importing a folder; it cannot provide commands. The app is unsandboxed so shells run with your normal user permissions. Your own Ghostty configuration and shell startup files are trusted.
 - **SessionStore** writes a debounced, atomic JSON snapshot via GRDB to `~/Library/Application Support/Corpus/session.sqlite`, then flushes on normal termination. Window geometry uses AppKit autosave. The snapshot contains workspace/tab names, ordering, selection, layout, sidebar state, terminal working directories and sanitized web locations. It excludes live titles, scrollback, typed commands, cookies and credential stores. URL userinfo is rejected, query and fragment are removed, and likely sensitive paths are reduced to the origin. This sacrifices exact restoration for searches and some routes. Arbitrary path segments and user-entered names can still contain private information; don't put secrets there. The database is not encrypted. If loading fails the app reports the error and runs without overwriting the existing store.
 - Restarting opens **fresh shells**, not previous processes. Use tmux inside a shell and explicitly reattach if you need process continuity after quitting. Automatic tmux attachment would require opt-in session identity and cleanup policies and is not included.
 
@@ -65,4 +121,4 @@ Corpus is not Safari. WKWebView uses its own website stores. There is no Safari 
 
 The hosted tests run local HTTP, popup callback, attachment download, HTTP auth prompt, content-rule, find, profile, recovery and terminal checks. Anonymous checks on this development Mac also rendered GitHub and Google sign-in and the Gmail redirect to Google Accounts. No accounts were used. A loaded sign-in form **does not** verify end-to-end OAuth, MFA, Apple Passwords, passkeys or account-specific behavior. Camera/mic hardware, screen sharing and all permission prompts still require hands-on validation. macOS TCC decisions can override website preferences.
 
-Phase 2 still uses generic site icons and a single main window. Pinned tabs, drag-and-drop, project settings, command palette, an extension manager, notarization and distribution work are deferred. Ghostty user fonts/themes and supported bindings are loaded on startup; this is not Ghostty's complete app UI. Full IME, SSH, modifier-layout and multi-display behavior still need hands-on testing.
+Phase 3 still uses generic site icons and a single main window. An extension manager, notarization and distribution work are deferred. Ghostty user fonts/themes and supported bindings are loaded on startup; this is not Ghostty's complete app UI. Full IME, SSH, modifier-layout and multi-display behavior still need hands-on testing.

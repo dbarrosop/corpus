@@ -54,6 +54,7 @@ final class NativeTests: XCTestCase {
             defer { ghostty_surface_free_text(surface, &text) }
             return String(cString: text.text).contains("corpus-input")
         }
+        XCTAssertTrue(terminal.text(selectionOnly: false)?.contains("corpus-input") == true)
     }
 
     @MainActor

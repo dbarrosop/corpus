@@ -1,0 +1,21 @@
+{
+  "name": "Local development",
+  "tabs": [
+    {
+      "name": "Preview",
+      "pinned": true,
+      "layout": {
+        "split": "right",
+        "fraction": 0.45,
+        "children": [
+          {
+            "split": "below",
+            "children": [{ "terminal": "." }, { "terminal": "." }]
+          },
+          { "url": "http://localhost:3000" }
+        ]
+      }
+    },
+    { "name": "Documentation", "layout": { "url": "https://developer.apple.com/documentation/" } }
+  ]
+}

@@ -8,6 +8,7 @@ final class TerminalView: NSView {
     var onDirectory: ((String) -> Void)?
     var onOpen: ((URL) -> Void)?
     var onClose: ((Bool) -> Void)?
+    var onCommandFinished: ((Int16, UInt64) -> Void)?
     var onFocus: (() -> Void)?
     var marked = NSAttributedString()
     var markedSelection = NSRange(location: NSNotFound, length: 0)
@@ -62,6 +63,7 @@ final class TerminalView: NSView {
 
     func close() {
         onClose = nil
+        onCommandFinished = nil
         onTitle = nil
         onDirectory = nil
         onOpen = nil
@@ -134,13 +136,27 @@ final class TerminalView: NSView {
         ghostty_surface_set_color_scheme(surface, dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
     }
 
+    // Read only on a user gesture. Never sample or store terminal output in the workspace.
+    func text(selectionOnly: Bool) -> String? {
+        guard let surface else { return nil }
+        var buffer = ghostty_text_s()
+        if selectionOnly {
+            guard ghostty_surface_read_selection(surface, &buffer) else { return nil }
+        } else {
+            var range = ghostty_selection_s()
+            range.top_left.tag = GHOSTTY_POINT_VIEWPORT
+            range.top_left.coord = GHOSTTY_POINT_COORD_TOP_LEFT
+            range.bottom_right.tag = GHOSTTY_POINT_VIEWPORT
+            range.bottom_right.coord = GHOSTTY_POINT_COORD_BOTTOM_RIGHT
+            guard ghostty_surface_read_text(surface, range, &buffer) else { return nil }
+        }
+        defer { ghostty_surface_free_text(surface, &buffer) }
+        guard let bytes = buffer.text else { return nil }
+        return String(decoding: UnsafeRawBufferPointer(start: bytes, count: Int(buffer.text_len)), as: UTF8.self)
+    }
+
     @objc func copy(_ sender: Any?) {
-        guard let surface else { return }
-        var selection = ghostty_text_s()
-        guard ghostty_surface_read_selection(surface, &selection) else { return }
-        defer { ghostty_surface_free_text(surface, &selection) }
-        guard let bytes = selection.text else { return }
-        let text = String(decoding: UnsafeRawBufferPointer(start: bytes, count: Int(selection.text_len)), as: UTF8.self)
+        guard let text = text(selectionOnly: true) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }

@@ -10,6 +10,22 @@ final class WorkspaceController {
         didSet { scheduleSave() }
     }
     private var titles: [UUID: String] = [:]
+    private var completed: [UUID: Int16] = [:]
+
+    func completion(in tab: Tab) -> Int16? {
+        tab.root.panes.compactMap { completed[$0.id] }.first
+    }
+
+    var terminal: TerminalView? {
+        if case .terminal(let terminal) = active { return terminal }
+        return nil
+    }
+    private(set) var zoomed = false
+    var visibleTab: Tab? {
+        guard zoomed, var tab = session.tab else { return session.tab }
+        tab.root = .leaf(tab.current)
+        return tab
+    }
     @ObservationIgnored private(set) var live: [UUID: LivePane] = [:]
     let library: BrowserLibrary
     @ObservationIgnored private var contexts: [UUID: BrowserContext] = [:]
@@ -17,6 +33,7 @@ final class WorkspaceController {
     @ObservationIgnored private let store: SessionStore?
     @ObservationIgnored var onUpdate: ((Update) -> Void)?
     @ObservationIgnored var onDownload: (() -> Void)?
+    @ObservationIgnored var onNavigation: (() -> Void)?
     @ObservationIgnored var onSaveError: ((Error) -> Void)?
 
     init(session: Session, store: SessionStore? = nil) {
@@ -81,6 +98,8 @@ final class WorkspaceController {
     // Restored tabs start lazily. After that, only an explicit close or a
     // shell exit releases a pane, never a selection or layout update.
     func showSelection() {
+        zoomed = false
+        if let focus = session.tab?.focus { completed[focus] = nil }
         for pane in session.tab?.root.panes ?? [] where live[pane.id] == nil {
             live[pane.id] = makeLive(pane)
         }
@@ -112,10 +131,18 @@ final class WorkspaceController {
                 DispatchQueue.main.async { self?.closePane(id, confirm: false) }
             }
             browser.onDownload = { [weak self] in self?.onDownload?() }
+            browser.onNavigation = { [weak self] in
+                if self?.session.tab?.focus == id { self?.onNavigation?() }
+            }
             browser.onVisit = { [weak self] url in
                 self?.library.add(url, kind: .history, in: context.profile)
             }
             browser.onOpen = open
+            browser.onOpenBeside = { [weak self] url in
+                guard let self, self.session.tab?.root.panes.contains(where: { $0.id == id }) == true else { return }
+                self.focus(id)
+                self.openPane(.browser(url), beside: .right)
+            }
             browser.onChange = { [weak self, weak browser] in
                 guard let self, let browser else { return }
                 self.setTitle(browser.title, for: id)
@@ -137,6 +164,11 @@ final class WorkspaceController {
                 self?.updateContent(id, .terminal(directory: directory))
             }
             terminal.onOpen = open
+            terminal.onCommandFinished = { [weak self] status, nanoseconds in
+                guard let self, nanoseconds >= 10_000_000_000 else { return }
+                if self.session.tab?.focus != id { self.completed[id] = status }
+                if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+            }
             terminal.onClose = { [weak self] alive in self?.closePane(id, confirm: alive) }
             return .terminal(terminal)
         }
@@ -177,18 +209,30 @@ final class WorkspaceController {
     func focus(_ id: UUID) {
         guard let tab = session.tab, tab.focus != id, tab.root.panes.contains(where: { $0.id == id }) else { return }
         session.editTab { $0.focus = id }
+        completed[id] = nil
         onUpdate?(.focus)
     }
 
     func newBrowser(_ url: URL? = nil) {
-        session.workspace.insert(Tab(.browser(url)))
-        showSelection()
+        openPane(.browser(url))
     }
 
     func newTerminal() {
-        let directory = session.workspace.directory ?? NSHomeDirectory()
-        session.workspace.insert(Tab(.terminal(directory: directory)))
+        openPane(.terminal(directory: session.workspace.directory ?? NSHomeDirectory()))
+    }
+
+    func openPane(_ content: PaneContent, beside direction: SplitDirection? = nil) {
+        if let direction, session.tab != nil {
+            session.editTab { $0.split(direction, adding: content) }
+        } else {
+            session.workspace.insert(Tab(content))
+        }
         showSelection()
+    }
+
+    func addProject(_ project: Project) {
+        session.workspaces.append(project.workspace)
+        select(project.workspace.id)
     }
 
     func split(_ direction: SplitDirection, browser: Bool? = nil) {
@@ -197,7 +241,57 @@ final class WorkspaceController {
         if case let .terminal(path) = tab.current.content { directory = path }
         else { directory = session.workspace.directory ?? NSHomeDirectory() }
         let web = browser ?? tab.current.content.isBrowser
-        session.editTab { $0.split(direction, adding: web ? .browser(nil) : .terminal(directory: directory)) }
+        openPane(web ? .browser(nil) : .terminal(directory: directory), beside: direction)
+    }
+
+    func togglePin(_ id: UUID) { session.togglePin(id) }
+
+    @discardableResult
+    func moveTab(_ id: UUID, to workspace: UUID, relativeTo anchor: UUID? = nil, after: Bool = false) -> Bool {
+        let old = session.tab?.id
+        guard session.moveTab(id, to: workspace, relativeTo: anchor, after: after) else { return false }
+        if old != session.tab?.id { showSelection() }
+        return true
+    }
+
+    var hasSplit: Bool { (session.tab?.root.panes.count ?? 0) > 1 }
+
+    func editLayout(_ edit: LayoutNode.Edit) {
+        guard hasSplit else { return }
+        session.editTab { $0.root = $0.root.editing(edit, around: $0.focus) }
+        showSelection()
+    }
+
+    func toggleZoom() {
+        guard hasSplit else { return }
+        zoomed.toggle()
+        onUpdate?(.layout)
+    }
+
+    func cyclePane(_ delta: Int) {
+        guard let tab = session.tab, hasSplit else { return }
+        let panes = tab.root.panes
+        guard let current = panes.firstIndex(where: { $0.id == tab.focus }) else { return }
+        let id = panes[(current + delta + panes.count) % panes.count].id
+        session.editTab { $0.focus = id }
+        completed[id] = nil
+        onUpdate?(.layout)
+    }
+
+    func detachPane() {
+        guard let tab = session.tab, hasSplit else { return }
+        session.editTab { _ = $0.removePane(tab.focus) }
+        session.workspace.insert(Tab(root: .leaf(tab.current), focus: tab.focus))
+        showSelection()
+    }
+
+    // Transplant the whole subtree without the close/reopen path: no
+    // process teardown, duplicate history entry or web view recreation.
+    func joinTab(_ id: UUID, direction: SplitDirection) {
+        guard let active = session.tab, active.id != id,
+              let index = session.workspace.tabs.firstIndex(where: { $0.id == id && !$0.isPinned }) else { return }
+        let source = session.workspace.remove(at: index)
+        session.editTab { $0.attach(source.root, direction: direction, selecting: source.focus) }
         showSelection()
     }
 
@@ -206,7 +300,8 @@ final class WorkspaceController {
     }
 
     func closeActive() {
-        if let pane = session.tab?.focus { closePane(pane) }
+        guard let tab = session.tab, !tab.isPinned || hasSplit else { return }
+        closePane(tab.focus)
     }
 
     private func closePane(_ id: UUID, confirm: Bool = true) {
@@ -264,6 +359,7 @@ final class WorkspaceController {
     private func release(_ id: UUID) {
         live.removeValue(forKey: id)?.close()
         titles[id] = nil
+        completed[id] = nil
     }
 
     func confirmClose(_ ids: [UUID]? = nil) -> Bool {

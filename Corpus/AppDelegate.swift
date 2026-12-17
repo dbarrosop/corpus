@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var main: WorkspaceWindowController?
+    private var control: ControlServer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Hosted tests construct independent workspaces and never touch the user's session.
@@ -30,6 +31,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         main = WorkspaceWindowController(model: model)
         main?.start()
+        do {
+            control = try ControlServer { [weak main] request in
+                guard let main else { throw WorkspaceError("Corpus is closing.") }
+                return try main.handle(request)
+            }
+        } catch { NSLog("Corpus CLI unavailable: %@", error.localizedDescription) }
         NSApp.activate()
     }
 
@@ -42,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        control = nil
         main?.model.shutdown()
         GhosttyRuntime.shared.stop()
     }

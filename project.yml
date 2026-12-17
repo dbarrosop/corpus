@@ -21,6 +21,7 @@ targets:
     type: application
     sources:
       - Corpus
+      - Shared
       - path: .build/ghostty-src/zig-out/share/ghostty
         type: folder
         buildPhase: resources
@@ -43,6 +44,15 @@ targets:
         INFOPLIST_FILE: Info.plist
         MARKETING_VERSION: 0.1.0
         CURRENT_PROJECT_VERSION: 1
+  CorpusCLI:
+    platform: macOS
+    type: tool
+    sources: [CLI, Shared]
+    settings:
+      base:
+        PRODUCT_NAME: corpus
+        PRODUCT_MODULE_NAME: CorpusCLI
+        PRODUCT_BUNDLE_IDENTIFIER: dev.corpus.cli
   CorpusTests:
     platform: macOS
     type: bundle.unit-test
@@ -59,5 +69,6 @@ schemes:
     build:
       targets:
         Corpus: all
+        CorpusCLI: all
     test:
       targets: [CorpusTests]

@@ -46,6 +46,27 @@ indirect enum LayoutNode: Codable, Equatable, Sendable {
         }
     }
 
+    enum Edit { case rotate, swap, balance }
+
+    // Rotate/swap only the immediate parent of the focused leaf. Balance
+    // recursively resets every divider without changing any leaf identity.
+    func editing(_ edit: Edit, around focus: UUID) -> LayoutNode {
+        guard case let .split(id, axis, ratio, a, b) = self else { return self }
+        if edit != .balance, a.leafID == focus || b.leafID == focus {
+            if edit == .swap {
+                return .split(id: id, direction: axis, fraction: 1 - ratio, first: b, second: a)
+            }
+            return .split(id: id, direction: axis == .right ? .below : .right, fraction: ratio, first: a, second: b)
+        }
+        return .split(id: id, direction: axis, fraction: edit == .balance ? 0.5 : ratio,
+                      first: a.editing(edit, around: focus), second: b.editing(edit, around: focus))
+    }
+
+    private var leafID: UUID? {
+        if case .leaf(let pane) = self { return pane.id }
+        return nil
+    }
+
     func resizing(_ id: UUID, to value: Double) -> LayoutNode {
         guard case let .split(splitID, direction, fraction, first, second) = self else { return self }
         return .split(id: splitID, direction: direction,
@@ -57,6 +78,9 @@ indirect enum LayoutNode: Codable, Equatable, Sendable {
 struct Tab: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     var name: String?
+    // Absent in older snapshots.
+    var pinned: Bool?
+    var isPinned: Bool { pinned == true }
     var root: LayoutNode
     var focus: UUID
 
@@ -67,14 +91,24 @@ struct Tab: Identifiable, Codable, Equatable, Sendable {
         focus = pane.id
     }
 
+    init(root: LayoutNode, focus: UUID) {
+        id = UUID()
+        self.root = root
+        self.focus = focus
+    }
+
     var current: Pane { root.panes.first { $0.id == focus } ?? root.panes[0] }
 
     mutating func split(_ direction: SplitDirection, adding content: PaneContent) {
         let newPane = Pane(content)
+        attach(.leaf(newPane), direction: direction, selecting: newPane.id)
+    }
+
+    mutating func attach(_ subtree: LayoutNode, direction: SplitDirection, selecting id: UUID) {
         root = root.replacing(focus) { pane in
-            .split(id: UUID(), direction: direction, fraction: 0.5, first: .leaf(pane), second: .leaf(newPane))
+            .split(id: UUID(), direction: direction, fraction: 0.5, first: .leaf(pane), second: subtree)
         } ?? root
-        focus = newPane.id
+        focus = id
     }
 
     /// False means the caller must remove the entire tab.

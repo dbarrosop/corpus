@@ -5,6 +5,23 @@ enum Address {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
 
+        if let address = webURL(text) { return address }
+        guard !text.contains("://") else { return nil }
+
+        // Never reinterpret a pasted scripting URL as a navigation.
+        if ["javascript:", "data:", "file:", "about:"].contains(where: text.lowercased().hasPrefix) {
+            return nil
+        }
+        var search = URLComponents()
+        search.scheme = "https"
+        search.host = "duckduckgo.com"
+        search.queryItems = [URLQueryItem(name: "q", value: text)]
+        search.percentEncodedQuery = search.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return search.url
+    }
+
+    // Integrations accept destinations, not search terms.
+    static func webURL(_ text: String) -> URL? {
         if text.contains("://") {
             guard let url = URL(string: text), url.isWebAddress else { return nil }
             return url
@@ -20,15 +37,6 @@ enum Address {
             guard let url = URL(string: "\(scheme)://\(text)"), url.isWebAddress else { return nil }
             return url
         }
-        // Never reinterpret a pasted scripting URL as a navigation.
-        if ["javascript:", "data:", "file:", "about:"].contains(where: text.lowercased().hasPrefix) {
-            return nil
-        }
-        var search = URLComponents()
-        search.scheme = "https"
-        search.host = "duckduckgo.com"
-        search.queryItems = [URLQueryItem(name: "q", value: text)]
-        search.percentEncodedQuery = search.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        return search.url
+        return nil
     }
 }

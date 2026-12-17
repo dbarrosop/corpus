@@ -6,6 +6,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     let context: BrowserContext
     var onVisit: ((URL) -> Void)?
+    var onNavigation: (() -> Void)?
     var onPopup: ((WKWebViewConfiguration) -> WKWebView?)?
     var onClosePopup: (() -> Void)?
     var onDownload: (() -> Void)?
@@ -13,6 +14,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     var openerTabID: UUID?
     var onChange: (() -> Void)?
     var onOpen: ((URL) -> Void)?
+    var onOpenBeside: ((URL) -> Void)?
     private var observations: [NSKeyValueObservation] = []
     private let message = NSTextField(wrappingLabelWithString: "")
     private(set) var requestedURL: URL?
@@ -88,7 +90,9 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.stopLoading()
         onChange = nil
         onOpen = nil
+        onOpenBeside = nil
         onVisit = nil
+        onNavigation = nil
         onPopup = nil
         onClosePopup = nil
         onDownload = nil
@@ -113,7 +117,10 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard url.isWebAddress || url.absoluteString == "about:blank" else { return .cancel }
         if action.navigationType == .linkActivated,
            action.modifierFlags.contains(.command) || action.buttonNumber == 2 {
-            if url.isWebAddress { onOpen?(url) }
+            if url.isWebAddress {
+                if action.modifierFlags.contains(.option) { onOpenBeside?(url) }
+                else { onOpen?(url) }
+            }
             return .cancel
         }
         return .allow
@@ -152,6 +159,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        onNavigation?()
         message.isHidden = true
     }
 

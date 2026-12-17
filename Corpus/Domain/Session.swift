@@ -12,7 +12,9 @@ struct Workspace: Identifiable, Codable, Equatable, Sendable {
     var selectedIndex: Int? { tabs.firstIndex { $0.id == selection } }
 
     mutating func insert(_ tab: Tab, at index: Int? = nil) {
-        tabs.insert(tab, at: min(index ?? tabs.count, tabs.count))
+        let boundary = tabs.prefix(while: \.isPinned).count
+        let range = tab.isPinned ? 0...boundary : boundary...tabs.count
+        tabs.insert(tab, at: min(range.upperBound, max(range.lowerBound, index ?? range.upperBound)))
         selection = tab.id
         expanded = true
     }
@@ -55,6 +57,43 @@ struct Session: Codable, Equatable, Sendable {
         edit(&workspace.tabs[index])
     }
 
+    func tabLocation(_ id: UUID) -> (group: Int, index: Int)? {
+        for (index, group) in workspaces.enumerated() {
+            if let tab = group.tabs.firstIndex(where: { $0.id == id }) { return (index, tab) }
+        }
+        return nil
+    }
+
+    mutating func togglePin(_ id: UUID) {
+        guard let (group, index) = tabLocation(id) else { return }
+        var workspace = workspaces[group]
+        var tab = workspace.tabs.remove(at: index)
+        tab.pinned = !tab.isPinned
+        workspace.tabs.insert(tab, at: workspace.tabs.prefix(while: \.isPinned).count)
+        workspaces[group] = workspace
+    }
+
+    // Resolve the anchor after removing the source so downward moves have
+    // the same semantics as upward moves. Never re-home a live cookie jar.
+    mutating func moveTab(_ id: UUID, to target: UUID, relativeTo anchor: UUID? = nil, after: Bool = false) -> Bool {
+        guard let (source, index) = tabLocation(id),
+              let destination = workspaces.firstIndex(where: { $0.id == target }),
+              profile(for: workspaces[source]).id == profile(for: workspaces[destination]).id,
+              anchor != id, anchor == nil || workspaces[destination].tabs.contains(where: { $0.id == anchor })
+        else { return false }
+        let active = tab?.id == id
+        let selection = workspaces[destination].selection
+        let moved = workspaces[source].remove(at: index)
+        let position = workspaces[destination].tabs.firstIndex { $0.id == anchor }.map { $0 + (after ? 1 : 0) }
+        workspaces[destination].insert(moved, at: position)
+        if active {
+            selectedWorkspace = target
+        } else if let selection {
+            workspaces[destination].selection = selection
+        }
+        return true
+    }
+
     func location(of paneID: UUID) -> (workspace: Int, tab: Int)? {
         for (index, group) in workspaces.enumerated() {
             if let tab = group.tabs.firstIndex(where: { $0.root.panes.contains { $0.id == paneID } }) {
@@ -88,7 +127,8 @@ struct Session: Codable, Equatable, Sendable {
         for group in workspaces {
             if let id = group.profileID, !registered.contains(id), id != BrowserProfile.ephemeral.id { return false }
             guard ids.insert(group.id).inserted,
-                  group.tabs.isEmpty ? group.selection == nil : group.selectedIndex != nil else { return false }
+                  group.tabs.isEmpty ? group.selection == nil : group.selectedIndex != nil,
+                  !group.tabs.drop(while: \.isPinned).contains(where: \.isPinned) else { return false }
             for tab in group.tabs {
                 guard ids.insert(tab.id).inserted, tab.root.panes.contains(where: { $0.id == tab.focus }) else { return false }
                 for pane in tab.root.panes where !ids.insert(pane.id).inserted { return false }

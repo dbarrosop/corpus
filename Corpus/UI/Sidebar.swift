@@ -1,4 +1,36 @@
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct TabTransfer: Codable, Transferable {
+    let id: UUID
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "dev.corpus.browser.tab"))
+            .visibility(.ownProcess)
+    }
+}
+
+private struct TabDestination: ViewModifier {
+    let model: WorkspaceController
+    let workspace: UUID
+    var anchor: UUID?
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if targeted {
+                    RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .dropDestination(for: TabTransfer.self) { items, point in
+                guard items.count == 1, let tab = items.first else { return false }
+                let moved = model.moveTab(tab.id, to: workspace, relativeTo: anchor, after: point.y >= 16)
+                if !moved && tab.id != anchor { NSSound.beep() }
+                return moved
+            } isTargeted: { targeted = $0 }
+    }
+}
 
 struct Sidebar: View {
     let model: WorkspaceController
@@ -94,6 +126,7 @@ struct Sidebar: View {
         .foregroundStyle(model.session.selectedWorkspace == group.id ? Color.primary : .secondary)
         .padding(.horizontal, 6)
         .padding(.top, 6)
+        .modifier(TabDestination(model: model, workspace: group.id))
         .contextMenu {
             Text("Profile: " + model.session.profile(for: group).name)
             Button("Rename Workspace…") {
@@ -122,13 +155,19 @@ private struct TabRow: View {
                         .foregroundStyle(active ? Color.accentColor : .secondary).frame(width: 16)
                     Text(model.title(for: tab)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
+                    if let exit = model.completion(in: tab) {
+                        Image(systemName: exit > 0 ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(exit > 0 ? Color.orange : .green)
+                            .help(exit < 0 ? "Command finished" : "Command finished with status \(exit)")
+                    }
+                    if tab.isPinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary) }
                     if tab.root.panes.count > 1 {
                         Image(systemName: "rectangle.split.2x1").foregroundStyle(.secondary)
                     }
                 }
                 .contentShape(Rectangle())
             }
-            if hovering || active {
+            if !tab.isPinned && (hovering || active) {
                 Button { model.closeTab(tab.id) } label: {
                     Image(systemName: "xmark").font(.caption).frame(width: 18, height: 22)
                         .contentShape(Rectangle())
@@ -145,7 +184,21 @@ private struct TabRow: View {
                     in: RoundedRectangle(cornerRadius: 7))
         .onHover { hovering = $0 }
         .help(model.title(for: tab))
+        .draggable(TabTransfer(id: tab.id))
+        .modifier(TabDestination(model: model, workspace: group.id, anchor: tab.id))
         .contextMenu {
+            Button(tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
+            if group.id == model.session.selectedWorkspace && group.selection != tab.id && !tab.isPinned {
+                Button("Join to Right of Active Pane") { model.joinTab(tab.id, direction: .right) }
+                Button("Join Below Active Pane") { model.joinTab(tab.id, direction: .below) }
+            }
+            Menu("Move to Workspace") {
+                ForEach(model.session.workspaces.filter { $0.id != group.id }) { target in
+                    Button(target.name) { model.moveTab(tab.id, to: target.id) }
+                        .disabled(model.session.profile(for: target).id != model.session.profile(for: group).id)
+                }
+            }
+            Divider()
             Button("Rename Tab…") {
                 if let name = NamePrompt.ask("Rename Tab", value: tab.name ?? model.title(for: tab)) {
                     model.renameTab(tab.id, name: name)

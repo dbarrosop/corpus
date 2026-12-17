@@ -27,7 +27,10 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(file, "New Browser Tab", "t", #selector(newBrowser))
         command(file, "New Terminal Tab", "t", #selector(newTerminal), [.command, .option])
         command(file, "New Workspace…", "", #selector(newWorkspace))
+        command(file, "Open Project Folder…", "o", #selector(openProjectFolder))
+        command(file, "Reveal Workspace Folder", "", #selector(revealWorkspace))
         file.addItem(.separator())
+        command(file, "Pin Tab", "", #selector(togglePin))
         command(file, "Rename Tab…", "", #selector(renameTab))
         command(file, "Reopen Closed Tab", "t", #selector(reopen), [.command, .shift])
         command(file, "Close Pane or Tab", "w", #selector(closeActive))
@@ -53,10 +56,17 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(browser, "Private Browsing", "n", #selector(showPrivate), [.command, .shift])
 
         let develop = submenu("Develop")
+        command(develop, "Developer Tools…", "j", #selector(showDeveloperTools), [.command, .shift])
+        command(develop, "Reload from Origin", "r", #selector(reloadOrigin), [.command, .option])
         command(develop, "Allow Web Inspector for This Page", "i", #selector(toggleInspection), [.command, .option])
         command(develop, "View Page DOM", "u", #selector(showDOM), [.command, .option])
+        command(develop, "Copy Page URL as cURL", "", #selector(copyAsCurl))
+        develop.addItem(.separator())
+        command(develop, "Open Local Server Beside Terminal…", "", #selector(openLocalServer))
+        command(develop, "Open Selected URL Beside Terminal", "", #selector(openSelectionBeside))
 
         let view = submenu("View")
+        command(view, "Command Palette…", "k", #selector(showPalette))
         command(view, "Open Location", "l", #selector(location))
         command(view, "Reload", "r", #selector(reload))
         command(view, "Toggle Sidebar", "s", #selector(sidebar), [.command, .shift])
@@ -65,6 +75,14 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(view, "Split Below", "d", #selector(splitBelow), [.command, .shift])
         command(view, "Split Right with Terminal", "", #selector(terminalRight))
         command(view, "Split Below with Terminal", "", #selector(terminalBelow))
+        view.addItem(.separator())
+        command(view, "Next Pane", "]", #selector(nextPane), [.command, .option])
+        command(view, "Previous Pane", "[", #selector(previousPane), [.command, .option])
+        command(view, "Zoom Pane", "\r", #selector(zoomPane), [.command, .shift])
+        command(view, "Rotate Split", "", #selector(rotateSplit))
+        command(view, "Swap Sides", "", #selector(swapSides))
+        command(view, "Balance All Splits", "", #selector(balanceSplits))
+        command(view, "Move Pane to New Tab", "", #selector(detachPane))
         let fullscreen = view.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fullscreen.keyEquivalentModifierMask = [.control, .command]
 
@@ -86,20 +104,44 @@ extension WorkspaceWindowController: NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(openProjectFolder): return !model.profile.isPrivate
+        case #selector(revealWorkspace): return model.session.workspace.directory != nil
         case #selector(reopen): return model.canReopen
+        case #selector(copyAsCurl): return model.browser?.webView.url?.isWebAddress == true
+        case #selector(openSelectionBeside), #selector(openLocalServer): return model.terminal != nil
         case #selector(toggleInspection):
             item.state = model.browser?.webView.isInspectable == true ? .on : .off
             return model.browser != nil
         case #selector(toggleBookmark): return model.browser?.webView.url?.isWebAddress == true && !model.profile.isPrivate
         case #selector(reload), #selector(findInPage), #selector(findNext), #selector(findPrevious),
-             #selector(showDOM): return model.browser != nil
+             #selector(showDOM), #selector(showDeveloperTools), #selector(reloadOrigin): return model.browser != nil
         case #selector(numberedTab(_:)): return model.session.workspace.tabs.indices.contains(item.tag)
-        case #selector(closeActive), #selector(renameTab), #selector(splitRight), #selector(splitBelow),
+        case #selector(togglePin):
+            item.title = model.session.tab?.isPinned == true ? "Unpin Tab" : "Pin Tab"
+            return model.session.tab != nil
+        case #selector(zoomPane):
+            item.title = model.zoomed ? "Restore Split Layout" : "Zoom Pane"
+            return model.hasSplit
+        case #selector(nextPane), #selector(previousPane), #selector(rotateSplit), #selector(swapSides),
+             #selector(balanceSplits), #selector(detachPane): return model.hasSplit
+        case #selector(closeActive):
+            return NSApp.keyWindow !== window || model.hasSplit || model.session.tab?.isPinned == false
+        case #selector(renameTab), #selector(splitRight), #selector(splitBelow),
              #selector(terminalRight), #selector(terminalBelow): return model.session.tab != nil
         default: return true
         }
     }
 
+    @objc private func togglePin() {
+        if let id = model.session.tab?.id { model.togglePin(id) }
+    }
+    @objc private func nextPane() { model.cyclePane(1) }
+    @objc private func previousPane() { model.cyclePane(-1) }
+    @objc private func zoomPane() { model.toggleZoom() }
+    @objc private func rotateSplit() { model.editLayout(.rotate) }
+    @objc private func swapSides() { model.editLayout(.swap) }
+    @objc private func balanceSplits() { model.editLayout(.balance) }
+    @objc private func detachPane() { model.detachPane() }
     @objc private func newBrowser() { model.newBrowser() }
     @objc private func newTerminal() { model.newTerminal() }
     @objc private func newWorkspace() {

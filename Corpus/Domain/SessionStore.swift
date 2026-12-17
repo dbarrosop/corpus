@@ -113,15 +113,16 @@ final class SessionStore: Sendable {
 
     // Only the last write (on quit) needs to block the UI. Serializing both
     // paths here prevents a pending background save overwriting that write.
-    func schedule(_ session: Session, onFailure: @escaping @MainActor @Sendable (Error) -> Void) {
+    func schedule(_ session: Session, prepare: @escaping @Sendable (Session) -> Session = { $0 },
+                  onFailure: @escaping @MainActor @Sendable (Error) -> Void) {
         writer.async {
-            do { try self.write(session) }
+            do { try self.write(prepare(session)) }
             catch { DispatchQueue.main.async { onFailure(error) } }
         }
     }
 
-    func flush(_ session: Session) throws {
-        try writer.sync { try write(session, final: true) }
+    func flush(_ session: Session, prepare: @Sendable (Session) -> Session = { $0 }) throws {
+        try writer.sync { try write(prepare(session), final: true) }
     }
 
     private static func encode(_ session: Session) throws -> Data {

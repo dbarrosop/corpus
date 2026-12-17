@@ -40,6 +40,12 @@ final class AppSettings {
     var blankOnLaunch: Bool {
         didSet { defaults?.set(blankOnLaunch, forKey: "blankOnLaunch") }
     }
+    var restoreTmux: Bool {
+        didSet { defaults?.set(restoreTmux, forKey: "restoreTmux") }
+    }
+    var restoreSSH: Bool {
+        didSet { defaults?.set(restoreSSH, forKey: "restoreSSH") }
+    }
     var notifyCompletion: Bool {
         didSet { defaults?.set(notifyCompletion, forKey: "notifyCompletion") }
     }
@@ -56,6 +62,8 @@ final class AppSettings {
         searchEngine = SearchEngine(rawValue: defaults?.string(forKey: "searchEngine") ?? "") ?? .duckDuckGo
         suggestHistory = defaults?.object(forKey: "suggestHistory") as? Bool ?? true
         blankOnLaunch = defaults?.bool(forKey: "blankOnLaunch") ?? false
+        restoreTmux = defaults?.bool(forKey: "restoreTmux") ?? false
+        restoreSSH = defaults?.bool(forKey: "restoreSSH") ?? false
         notifyCompletion = defaults?.object(forKey: "notifyCompletion") as? Bool ?? true
         let zoom = defaults?.integer(forKey: "pageZoom") ?? 100
         pageZoom = Self.zoomValues.contains(zoom) ? zoom : 100

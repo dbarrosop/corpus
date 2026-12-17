@@ -41,13 +41,15 @@ final class WorkspaceController {
     var sleepingCount: Int { sleeping.count }
     func isSleeping(_ tab: Tab) -> Bool { sleeping[tab.focus] != nil }
     @ObservationIgnored private let store: SessionStore?
+    private let tmux: Tmux?
     @ObservationIgnored var onUpdate: ((Update) -> Void)?
     @ObservationIgnored var onDownload: (() -> Void)?
     @ObservationIgnored var onNavigation: (() -> Void)?
     @ObservationIgnored var onSaveError: ((Error) -> Void)?
 
     init(session: Session, store: SessionStore? = nil, settings: AppSettings = AppSettings(),
-         extensionDefaults: UserDefaults? = nil) {
+         extensionDefaults: UserDefaults? = nil, tmux: Tmux? = .installed) {
+        self.tmux = tmux
         self.extensionDefaults = extensionDefaults
         self.settings = settings
         self.session = session
@@ -228,7 +230,9 @@ final class WorkspaceController {
             if let state { browser.webView.interactionState = state }
             return .browser(browser)
         case let .terminal(directory):
-            let terminal = TerminalView(directory: directory)
+            let saved = settings.restoreTmux && !profile.isPrivate ? session.tmuxSessions?[id.uuidString] : nil
+            let ssh = settings.restoreSSH && !profile.isPrivate ? session.sshDestinations?[id.uuidString] : nil
+            let terminal = TerminalView(directory: directory, reattach: saved, tmux: tmux, ssh: ssh)
             terminal.onFocus = { [weak self] in self?.focus(id) }
             terminal.onTitle = { [weak self] title in
                 self?.setTitle(title, for: id)
@@ -254,8 +258,7 @@ final class WorkspaceController {
     private func setTitle(_ title: String, for id: UUID, persist: Bool = false) {
         let text = String(title.prefix(256)).trimmingCharacters(in: .whitespacesAndNewlines)
         let value = text.isEmpty ? nil : text
-        // Browser titles are saved with the session. Terminal titles describe
-        // a process that won't exist after a restart, so they stay in memory.
+        // Terminal titles may contain command text, so they stay in memory.
         if persist, let value, session.pane(id)?.title != value {
             session.update(id, title: value)
         }
@@ -470,6 +473,8 @@ final class WorkspaceController {
     }
 
     private func release(_ id: UUID) {
+        if session.tmuxSessions?[id.uuidString] != nil { session.tmuxSessions?[id.uuidString] = nil }
+        if session.sshDestinations?[id.uuidString] != nil { session.sshDestinations?[id.uuidString] = nil }
         sleeping[id] = nil
         live.removeValue(forKey: id)?.close()
         titles[id] = nil
@@ -480,7 +485,7 @@ final class WorkspaceController {
         guard (ids ?? Array(live.keys)).contains(where: { live[$0]?.needsConfirmation == true }) else { return true }
         let alert = NSAlert()
         alert.messageText = "Close running terminal sessions?"
-        alert.informativeText = "Any running processes in these panes will be stopped."
+        alert.informativeText = "Closing these panes stops their shells. Processes in tmux can keep running after detaching."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Close")
         return alert.runModal() == .alertSecondButtonReturn
@@ -534,7 +539,43 @@ final class WorkspaceController {
     func checkpoint() {
         saveTask?.cancel()
         saveTask = nil
-        store?.schedule(session) { [weak self] error in self?.onSaveError?(error) }
+        store?.schedule(session, prepare: prepareCheckpoint()) { [weak self] error in self?.onSaveError?(error) }
+    }
+
+    // Only read Ghostty on the main actor. Resolve all live TTYs together on
+    // the writer, keeping the previous bindings of not-yet-opened tabs.
+    private func prepareCheckpoint() -> @Sendable (Session) -> Session {
+        let server = settings.restoreTmux ? tmux : nil
+        let rememberSSH = settings.restoreSSH
+        var terminals: [String: (tty: String?, ssh: (destination: SSHDestination?, pid: pid_t)?)] = [:]
+        if server != nil || rememberSSH {
+            let excluded = Set(session.workspaces.filter { $0.profileID == BrowserProfile.ephemeral.id }
+                .flatMap { $0.tabs }.flatMap { $0.root.panes }.map(\.id))
+            for (id, pane) in live where !excluded.contains(id) {
+                guard case .terminal(let terminal) = pane, terminal.pendingSSH == nil else { continue }
+                let tty = server == nil ? nil : terminal.ttyName
+                terminals[id.uuidString] = (tty, rememberSSH ? terminal.sshProcess : nil)
+            }
+        }
+        return { [terminals] state in
+            var copy = state
+            var bindings = server == nil ? [:] : state.tmuxSessions ?? [:]
+            var destinations = rememberSSH ? state.sshDestinations ?? [:] : [:]
+            let clients = terminals.isEmpty ? [:] : server?.clients() ?? [:]
+            for (id, terminal) in terminals {
+                // Ghostty opens its PTY asynchronously. Don't forget an
+                // existing tmux session before there's a TTY to check.
+                if let tty = terminal.tty { bindings[id] = clients[tty] }
+                if bindings[id] == nil, let ssh = terminal.ssh {
+                    destinations[id] = ssh.destination ?? SSHDestination.foreground(ssh.pid)
+                } else {
+                    destinations[id] = nil
+                }
+            }
+            copy.tmuxSessions = bindings.isEmpty ? nil : bindings
+            copy.sshDestinations = destinations.isEmpty ? nil : destinations
+            return copy
+        }
     }
 
     var hasActiveDownloads: Bool { contexts.values.contains { $0.downloads.hasActive } }
@@ -545,8 +586,9 @@ final class WorkspaceController {
         sleeping.removeAll()
         saveTask?.cancel()
         for context in contexts.values { context.downloads.cancelAll() }
-        do { try store?.flush(session) } catch { onSaveError?(error) }
-        for id in Array(live.keys) { release(id) }
+        do { try store?.flush(session, prepare: prepareCheckpoint()) } catch { onSaveError?(error) }
+        for pane in live.values { pane.close() }
+        live.removeAll()
         for context in contexts.values { context.extensions?.shutdown() }
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import GhosttyKit
+import SwiftUI
 
 @MainActor
 final class TerminalView: NSView {
@@ -16,8 +17,50 @@ final class TerminalView: NSView {
     private var tracking: NSTrackingArea?
     private var displayID: UInt32?
 
-    init(directory: String) {
+    private let directory: String
+    private(set) var pendingSSH: SSHDestination?
+    private var launchedSSH: SSHDestination?
+    private weak var reconnectView: NSView?
+
+    init(directory: String, reattach: TmuxSession? = nil, tmux: Tmux? = nil, ssh: SSHDestination? = nil) {
+        self.directory = directory
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        if let ssh, ssh.isValid, reattach == nil {
+            // No PTY, login shell or network access before an explicit choice.
+            pendingSSH = ssh
+            let host = NSHostingView(rootView: SSHReconnectView(destination: ssh) { [weak self] choice in
+                self?.resolveSSH(choice)
+            })
+            host.sizingOptions = []
+            host.autoresizingMask = [.width, .height]
+            host.frame = bounds
+            addSubview(host)
+            reconnectView = host
+        } else {
+            start(command: reattach.flatMap { tmux?.attachCommand($0) })
+        }
+    }
+
+    func resolveSSH(_ choice: SSHReconnectView.Choice) {
+        guard let ssh = pendingSSH else { return }
+        let command: String?
+        switch choice {
+        case .local: command = nil
+        case .reconnect: command = ssh.command()
+        case .tmux(let name):
+            guard let attach = ssh.command(tmuxSession: name) else { return }
+            command = attach
+        }
+        pendingSSH = nil
+        reconnectView?.removeFromSuperview()
+        if command != nil { launchedSSH = ssh }
+        start(command: command)
+        updateSize()
+        window?.makeFirstResponder(self)
+        if let surface { ghostty_surface_set_focus(surface, window?.firstResponder === self) }
+    }
+
+    private func start(command: String?) {
         setAccessibilityElement(true)
         setAccessibilityRole(.textArea)
         setAccessibilityLabel("Terminal")
@@ -33,7 +76,11 @@ final class TerminalView: NSView {
             let path = Self.validDirectory(directory) ?? NSHomeDirectory()
             surface = path.withCString {
                 options.working_directory = $0
-                return ghostty_surface_new(app, &options)
+                guard let command else { return ghostty_surface_new(app, &options) }
+                return command.withCString {
+                    options.command = $0
+                    return ghostty_surface_new(app, &options)
+                }
             }
         }
         if let surface {
@@ -59,12 +106,28 @@ final class TerminalView: NSView {
         return path
     }
 
+    var ttyName: String? {
+        guard let surface else { return nil }
+        let name = ghostty_surface_tty_name(surface)
+        defer { ghostty_string_free(name) }
+        guard let bytes = name.ptr, name.len > 0 else { return nil }
+        return String(bytes: UnsafeRawBufferPointer(start: bytes, count: Int(name.len)), encoding: .utf8)
+    }
+
+    // A confirmed reconnect runs ssh directly, including when it was given
+    // our fixed remote tmux command. Other SSH clients are identified by PID.
+    var sshProcess: (destination: SSHDestination?, pid: pid_t)? {
+        guard let surface, !ghostty_surface_process_exited(surface) else { return nil }
+        return (launchedSSH, pid_t(exactly: ghostty_surface_foreground_pid(surface)) ?? 0)
+    }
+
     var needsConfirmation: Bool {
         guard let surface else { return false }
         return ghostty_surface_needs_confirm_quit(surface)
     }
 
     func close() {
+        pendingSSH = nil
         onClose = nil
         onCommandFinished = nil
         onTitle = nil

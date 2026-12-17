@@ -36,6 +36,9 @@ struct Session: Codable, Equatable, Sendable {
     // Optional so Phase 1 snapshots keep their default WebKit cookie jar.
     var savedProfiles: [BrowserProfile]?
     var closedTabs: [ClosedTab]?
+    // Pane UUID strings keep the JSON object sortable for distinct checkpoints.
+    var tmuxSessions: [String: TmuxSession]?
+    var sshDestinations: [String: SSHDestination]?
 
     init() {
         var workspace = Workspace(name: "Personal")

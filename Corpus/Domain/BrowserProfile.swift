@@ -40,6 +40,15 @@ extension Session {
                 copy.workspaces[index].tabs[tab].root = copy.workspaces[index].tabs[tab].root.sanitized
             }
         }
+        if tmuxSessions != nil || sshDestinations != nil {
+            let terminals = Set(copy.panes.filter { !$0.content.isBrowser }.map { $0.id.uuidString })
+            let bindings = (tmuxSessions ?? [:]).filter { terminals.contains($0.key) }
+            let destinations = (sshDestinations ?? [:]).filter {
+                terminals.contains($0.key) && bindings[$0.key] == nil && $0.value.isValid
+            }
+            copy.tmuxSessions = bindings.isEmpty ? nil : bindings
+            copy.sshDestinations = destinations.isEmpty ? nil : destinations
+        }
         copy.closedTabs = closedTabs?.filter { retained.contains($0.workspace) }.map { item in
             var item = item
             item.tab.root = item.tab.root.sanitized

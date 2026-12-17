@@ -24,6 +24,12 @@ struct SettingsView: View {
                         Text("Keeps your previous tabs without loading them at startup.")
                             .font(.caption).foregroundStyle(.secondary)
                         Toggle("Notify when long terminal commands finish", isOn: $settings.notifyCompletion)
+                        Toggle("Reattach to tmux sessions on restart", isOn: $settings.restoreTmux)
+                        Text("Restores running sessions on the local default tmux server.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Toggle("Offer to reconnect SSH sessions on restart", isOn: $settings.restoreSSH)
+                        Text("Saves SSH destinations and ports. Always asks before connecting. Both restore options exclude private workspaces.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Section("Browsing") {
                         Picker("Search engine", selection: $settings.searchEngine) {

@@ -20,6 +20,8 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         let app = submenu("Corpus")
         app.addItem(withTitle: "About Corpus", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
+        command(app, "Settings…", ",", #selector(showSettings))
+        app.addItem(.separator())
         app.addItem(withTitle: "Hide Corpus", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit Corpus", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
@@ -52,7 +54,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(browser, "Bookmarks", "b", #selector(showBookmarks), [.command, .shift])
         command(browser, "History", "y", #selector(showHistory))
         command(browser, "Downloads", "j", #selector(showDownloads), [.command, .option])
-        command(browser, "Profiles and Website Settings…", ",", #selector(showProfiles))
+        command(browser, "Profiles and Website Settings…", "", #selector(showProfiles))
         command(browser, "Private Browsing", "n", #selector(showPrivate), [.command, .shift])
 
         let develop = submenu("Develop")
@@ -89,6 +91,8 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         let tabs = submenu("Tabs")
         command(tabs, "Next Tab", "\t", #selector(nextTab), .control)
         command(tabs, "Previous Tab", "\t", #selector(previousTab), [.control, .shift])
+        command(tabs, "Move Tab Up", "", #selector(moveUpInSidebar))
+        command(tabs, "Move Tab Down", "", #selector(moveDownInSidebar))
         tabs.addItem(.separator())
         for number in 1...9 {
             command(tabs, "Select Tab \(number)", String(number), #selector(numberedTab(_:)))
@@ -115,6 +119,8 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         case #selector(toggleBookmark): return model.browser?.webView.url?.isWebAddress == true && !model.profile.isPrivate
         case #selector(reload), #selector(findInPage), #selector(findNext), #selector(findPrevious),
              #selector(showDOM), #selector(showDeveloperTools), #selector(reloadOrigin): return model.browser != nil
+        case #selector(moveUpInSidebar): return model.neighboringTab(-1) != nil
+        case #selector(moveDownInSidebar): return model.neighboringTab(1) != nil
         case #selector(numberedTab(_:)): return model.session.workspace.tabs.indices.contains(item.tag)
         case #selector(togglePin):
             item.title = model.session.tab?.isPinned == true ? "Unpin Tab" : "Pin Tab"
@@ -165,6 +171,8 @@ extension WorkspaceWindowController: NSMenuItemValidation {
     @objc private func splitBelow() { model.split(.below) }
     @objc private func terminalRight() { model.split(.right, browser: false) }
     @objc private func terminalBelow() { model.split(.below, browser: false) }
+    @objc private func moveUpInSidebar() { model.reorderTab(-1) }
+    @objc private func moveDownInSidebar() { model.reorderTab(1) }
     @objc private func numberedTab(_ item: NSMenuItem) { model.selectIndex(item.tag) }
     @objc private func nextTab() { model.cycle(1) }
     @objc private func previousTab() { model.cycle(-1) }

@@ -29,9 +29,24 @@ indirect enum LayoutNode: Codable, Equatable, Sendable {
     case split(id: UUID, direction: SplitDirection, fraction: Double, first: LayoutNode, second: LayoutNode)
 
     var panes: [Pane] {
+        var result: [Pane] = []
+        appendPanes(to: &result)
+        return result
+    }
+
+    private func appendPanes(to result: inout [Pane]) {
         switch self {
-        case .leaf(let pane): [pane]
-        case let .split(_, _, _, first, second): first.panes + second.panes
+        case .leaf(let pane): result.append(pane)
+        case let .split(_, _, _, a, b):
+            a.appendPanes(to: &result)
+            b.appendPanes(to: &result)
+        }
+    }
+
+    func pane(_ id: UUID) -> Pane? {
+        switch self {
+        case .leaf(let pane): pane.id == id ? pane : nil
+        case let .split(_, _, _, a, b): a.pane(id) ?? b.pane(id)
         }
     }
 
@@ -97,7 +112,7 @@ struct Tab: Identifiable, Codable, Equatable, Sendable {
         self.focus = focus
     }
 
-    var current: Pane { root.panes.first { $0.id == focus } ?? root.panes[0] }
+    var current: Pane { root.pane(focus) ?? root.panes[0] }
 
     mutating func split(_ direction: SplitDirection, adding content: PaneContent) {
         let newPane = Pane(content)

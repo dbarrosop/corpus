@@ -19,6 +19,7 @@ struct BrowserLink: Codable, Equatable, Sendable, Identifiable, FetchableRecord,
 @MainActor @Observable
 final class BrowserLibrary {
     private(set) var links: [BrowserLink] = []
+    private var bookmarks: [UUID: [URL: BrowserLink]] = [:]
     private let store: SessionStore?
     var onError: ((Error) -> Void)?
 
@@ -31,6 +32,8 @@ final class BrowserLibrary {
             links = try store.database.read { db in
                 try BrowserLink.fetchAll(db, sql: "SELECT * FROM browserLink ORDER BY date DESC")
             }
+            bookmarks.removeAll()
+            for link in links where link.kind == .bookmark { bookmarks[link.profile, default: [:]][link.url] = link }
         }
     }
 
@@ -64,14 +67,15 @@ final class BrowserLibrary {
 
     func bookmark(_ url: URL, in profile: BrowserProfile) -> BrowserLink? {
         guard let address = url.restorationAddress else { return nil }
-        return links.first { $0.kind == .bookmark && $0.profile == profile.id && $0.url == address }
+        return bookmarks[profile.id]?[address]
     }
 
     func add(_ url: URL, kind: BrowserLink.Kind, in profile: BrowserProfile, label: String? = nil) {
         guard !profile.isPrivate, let address = url.restorationAddress else { return }
         let link = BrowserLink(profile: profile.id, kind: kind, url: address, date: Date(),
                                label: kind == .bookmark ? label : nil)
-        links.removeAll { $0.id == link.id }
+        if kind == .bookmark { bookmarks[profile.id, default: [:]][address] = link }
+        links.removeAll { $0.profile == link.profile && $0.kind == kind && $0.url == link.url }
         links.insert(link, at: 0)
         var expired: BrowserLink?
         if kind == .history, entries(.history, in: profile).count > 1000,
@@ -85,7 +89,8 @@ final class BrowserLibrary {
     }
 
     func remove(_ link: BrowserLink) {
-        links.removeAll { $0.id == link.id }
+        if link.kind == .bookmark { bookmarks[link.profile]?[link.url] = nil }
+        links.removeAll { $0.profile == link.profile && $0.kind == link.kind && $0.url == link.url }
         store?.updateLibrary({ db in _ = try link.delete(db) }, onFailure: failure)
     }
 

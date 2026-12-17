@@ -27,20 +27,36 @@ final class WorkspaceController {
         return tab
     }
     @ObservationIgnored private(set) var live: [UUID: LivePane] = [:]
+    let settings: AppSettings
     let library: BrowserLibrary
     @ObservationIgnored private var contexts: [UUID: BrowserContext] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var trimTask: Task<Void, Never>?
+    @ObservationIgnored private var pressure: DispatchSourceMemoryPressure?
+    // Opaque, possibly sensitive WKWebView state never enters Session or SQLite.
+    private var sleeping: [UUID: Any] = [:]
+    var sleepingCount: Int { sleeping.count }
+    func isSleeping(_ tab: Tab) -> Bool { sleeping[tab.focus] != nil }
     @ObservationIgnored private let store: SessionStore?
     @ObservationIgnored var onUpdate: ((Update) -> Void)?
     @ObservationIgnored var onDownload: (() -> Void)?
     @ObservationIgnored var onNavigation: (() -> Void)?
     @ObservationIgnored var onSaveError: ((Error) -> Void)?
 
-    init(session: Session, store: SessionStore? = nil) {
+    init(session: Session, store: SessionStore? = nil, settings: AppSettings = AppSettings()) {
+        self.settings = settings
         self.session = session
         self.store = store
         library = BrowserLibrary(store: store)
         library.onError = { [weak self] in self?.onSaveError?($0) }
+        settings.onLimitChange = { [weak self] in self?.configureMemoryPolicy() }
+        configureMemoryPolicy()
+        settings.onZoomChange = { [weak self] in
+            guard let self else { return }
+            for case let .browser(browser) in self.live.values {
+                browser.webView.pageZoom = Double(self.settings.pageZoom) / 100
+            }
+        }
     }
 
     var profile: BrowserProfile { session.profile(for: session.workspace) }
@@ -95,15 +111,17 @@ final class WorkspaceController {
         }
     }
 
-    // Restored tabs start lazily. After that, only an explicit close or a
-    // shell exit releases a pane, never a selection or layout update.
+    // Lazily materialize restored or hibernated panes. Layout changes keep
+    // existing native views, and terminals are never memory eviction targets.
     func showSelection() {
         zoomed = false
         if let focus = session.tab?.focus { completed[focus] = nil }
-        for pane in session.tab?.root.panes ?? [] where live[pane.id] == nil {
-            live[pane.id] = makeLive(pane)
+        for pane in session.tab?.root.panes ?? [] {
+            if live[pane.id] == nil { live[pane.id] = makeLive(pane) }
+            if case .browser(let browser) = live[pane.id] { browser.lastVisible = .now }
         }
         onUpdate?(.layout)
+        scheduleHibernation()
     }
 
     private func makeLive(_ pane: Pane, popup: WKWebViewConfiguration? = nil) -> LivePane {
@@ -115,9 +133,12 @@ final class WorkspaceController {
         switch pane.content {
         case let .browser(url):
             let context = context(for: profile)
-            let browser = BrowserSession(url: url, context: context, popup: popup)
+            let state = sleeping.removeValue(forKey: id)
+            let browser = BrowserSession(url: state == nil ? url : nil, context: context, popup: popup)
+            browser.webView.pageZoom = Double(settings.pageZoom) / 100
             browser.onPopup = { [weak self] config in
                 guard let self, self.session.tab?.root.panes.contains(where: { $0.id == id }) == true else { return nil }
+                if case .browser(let parent) = self.live[id] { parent.openedPopup = true }
                 let opener = self.session.tab?.id
                 let tab = Tab(.browser(nil))
                 self.session.workspace.insert(tab)
@@ -135,7 +156,11 @@ final class WorkspaceController {
                 if self?.session.tab?.focus == id { self?.onNavigation?() }
             }
             browser.onVisit = { [weak self] url in
-                self?.library.add(url, kind: .history, in: context.profile)
+                guard let self else { return }
+                self.library.add(url, kind: .history, in: context.profile)
+                if self.settings.backgroundLimit > 0, self.session.tab?.root.pane(id) == nil {
+                    self.scheduleHibernation()
+                }
             }
             browser.onOpen = open
             browser.onOpenBeside = { [weak self] url in
@@ -143,14 +168,17 @@ final class WorkspaceController {
                 self.focus(id)
                 self.openPane(.browser(url), beside: .right)
             }
+            var lastURL = url
             browser.onChange = { [weak self, weak browser] in
                 guard let self, let browser else { return }
                 self.setTitle(browser.title, for: id)
-                if let url = browser.webView.url ?? browser.requestedURL, url.isWebAddress {
-                    self.updateContent(id, .browser(url))
+                if let url = browser.webView.url ?? browser.requestedURL, url != lastURL, url.isWebAddress {
+                    lastURL = url
+                    self.session.update(id, content: .browser(url))
                 }
                 if self.session.tab?.focus == id { self.onUpdate?(.status) }
             }
+            if let state { browser.webView.interactionState = state }
             return .browser(browser)
         case let .terminal(directory):
             let terminal = TerminalView(directory: directory)
@@ -159,13 +187,15 @@ final class WorkspaceController {
                 self?.setTitle(title, for: id)
                 if self?.session.tab?.focus == id { self?.onUpdate?(.status) }
             }
+            var lastDirectory = directory
             terminal.onDirectory = { [weak self] path in
-                guard let directory = TerminalView.validDirectory(path) else { return }
-                self?.updateContent(id, .terminal(directory: directory))
+                guard path != lastDirectory, let directory = TerminalView.validDirectory(path) else { return }
+                lastDirectory = directory
+                self?.session.update(id, content: .terminal(directory: directory))
             }
             terminal.onOpen = open
             terminal.onCommandFinished = { [weak self] status, nanoseconds in
-                guard let self, nanoseconds >= 10_000_000_000 else { return }
+                guard let self, self.settings.notifyCompletion, nanoseconds >= 10_000_000_000 else { return }
                 if self.session.tab?.focus != id { self.completed[id] = status }
                 if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
             }
@@ -178,11 +208,6 @@ final class WorkspaceController {
         let text = String(title.prefix(256)).trimmingCharacters(in: .whitespacesAndNewlines)
         let value = text.isEmpty ? nil : text
         if titles[id] != value { titles[id] = value }
-    }
-
-    private func updateContent(_ id: UUID, _ content: PaneContent) {
-        guard session.panes.first(where: { $0.id == id })?.content != content else { return }
-        session.update(id, content: content)
     }
 
     func select(_ workspaceID: UUID, tab tabID: UUID? = nil) {
@@ -242,6 +267,18 @@ final class WorkspaceController {
         else { directory = session.workspace.directory ?? NSHomeDirectory() }
         let web = browser ?? tab.current.content.isBrowser
         openPane(web ? .browser(nil) : .terminal(directory: directory), beside: direction)
+    }
+
+    func neighboringTab(_ direction: Int) -> UUID? {
+        let group = session.workspace
+        guard let i = group.selectedIndex, group.tabs.indices.contains(i + direction),
+              group.tabs[i + direction].isPinned == group.tabs[i].isPinned else { return nil }
+        return group.tabs[i + direction].id
+    }
+
+    func reorderTab(_ direction: Int) {
+        guard let current = session.tab, let neighbor = neighboringTab(direction) else { return }
+        moveTab(current.id, to: session.selectedWorkspace, relativeTo: neighbor, after: direction > 0)
     }
 
     func togglePin(_ id: UUID) { session.togglePin(id) }
@@ -357,6 +394,7 @@ final class WorkspaceController {
     }
 
     private func release(_ id: UUID) {
+        sleeping[id] = nil
         live.removeValue(forKey: id)?.close()
         titles[id] = nil
         completed[id] = nil
@@ -408,21 +446,84 @@ final class WorkspaceController {
     }
 
     private func scheduleSave() {
-        guard let store else { return }
-        saveTask?.cancel()
+        // A continuous divider drag must not postpone recovery indefinitely.
+        guard store != nil, saveTask == nil else { return }
         saveTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            guard let self else { return }
-            store.schedule(self.session) { [weak self] error in self?.onSaveError?(error) }
+            self?.checkpoint()
         }
+    }
+
+    func checkpoint() {
+        saveTask?.cancel()
+        saveTask = nil
+        store?.schedule(session) { [weak self] error in self?.onSaveError?(error) }
     }
 
     var hasActiveDownloads: Bool { contexts.values.contains { $0.downloads.hasActive } }
 
     func shutdown() {
+        pressure?.cancel()
+        trimTask?.cancel()
+        sleeping.removeAll()
         saveTask?.cancel()
         for context in contexts.values { context.downloads.cancelAll() }
         do { try store?.flush(session) } catch { onSaveError?(error) }
         for id in Array(live.keys) { release(id) }
+    }
+}
+
+extension WorkspaceController {
+    private func configureMemoryPolicy() {
+        pressure?.cancel()
+        pressure = nil
+        if settings.backgroundLimit > 0 {
+            let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+            source.setEventHandler { [weak self] in self?.scheduleHibernation(immediately: true) }
+            source.resume()
+            pressure = source
+        }
+        scheduleHibernation()
+    }
+
+    func scheduleHibernation(immediately: Bool = false) {
+        trimTask?.cancel()
+        guard settings.backgroundLimit > 0 else { return }
+        trimTask = Task { [weak self] in
+            if !immediately {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+            guard let self, !Task.isCancelled else { return }
+            await self.hibernateBackgroundPages(keeping: immediately ? 0 : self.settings.backgroundLimit)
+        }
+    }
+
+    private func inactiveBrowser(_ id: UUID) -> BrowserSession? {
+        guard case .browser(let browser) = live[id], !browser.context.profile.isPrivate,
+              let location = session.location(of: id) else { return nil }
+        let tab = session.workspaces[location.workspace].tabs[location.tab]
+        guard tab.id != session.tab?.id, !tab.isPinned, case .leaf = tab.root else { return nil }
+        return browser
+    }
+
+    func hibernateBackgroundPages(keeping limit: Int) async {
+        guard settings.backgroundLimit > 0, !hasActiveDownloads else { return }
+        let activeID = session.tab?.id
+        let candidates = session.workspaces.flatMap(\.tabs).compactMap { tab -> (UUID, ContinuousClock.Instant)? in
+            guard tab.id != activeID, !tab.isPinned, case .leaf = tab.root,
+                  case .browser(let browser) = live[tab.focus], !browser.context.profile.isPrivate else { return nil }
+            return (tab.focus, browser.lastVisible)
+        }.sorted { $0.1 > $1.1 }
+        for (id, lastVisible) in candidates.dropFirst(limit) {
+            guard !Task.isCancelled, settings.backgroundLimit > 0, !hasActiveDownloads else { return }
+            guard case .browser(let browser) = live[id], browser.mayHibernate,
+                  await browser.isReadOnlyPage(),
+                  // The user can switch, pin, close or merge tabs during IPC.
+                  !Task.isCancelled, inactiveBrowser(id) === browser, browser.lastVisible == lastVisible,
+                  browser.mayHibernate, !hasActiveDownloads,
+                  let state = browser.webView.interactionState else { continue }
+            sleeping[id] = state
+            live.removeValue(forKey: id)?.close()
+        }
     }
 }

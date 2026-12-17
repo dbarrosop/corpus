@@ -48,7 +48,7 @@ extension WorkspaceWindowController {
         else { panel.orderFront(nil) }
     }
 
-    private func makePanel(title: String, size: NSSize) -> NSPanel {
+    func makePanel(title: String, size: NSSize) -> NSPanel {
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false

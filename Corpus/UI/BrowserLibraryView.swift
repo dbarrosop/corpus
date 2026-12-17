@@ -83,6 +83,7 @@ struct BrowserLibraryView: View {
                     }
                     Button { model.library.remove(entry) } label: { Image(systemName: "trash") }
                         .buttonStyle(.borderless).help("Remove")
+                        .accessibilityLabel("Remove " + (entry.label ?? entry.url.absoluteString))
                 }
                 .padding(.vertical, 4)
             }
@@ -122,7 +123,7 @@ struct BrowserLibraryView: View {
     }
 }
 
-private struct ProfileSettings: View {
+struct ProfileSettings: View {
     let model: WorkspaceController
     @State private var draft: BrowserProfile
     @State private var domains: String
@@ -138,7 +139,7 @@ private struct ProfileSettings: View {
 
     var body: some View {
         Form {
-            Section("Workspaces and profiles") {
+            Section("Workspaces and profiles · " + model.profile.name) {
                 HStack {
                     Menu("Switch Profile") {
                         ForEach(model.session.profiles) { profile in
@@ -184,6 +185,7 @@ private struct ProfileSettings: View {
                 Section("Content blocking") {
                     Toggle("Block listed domains and their subdomains", isOn: $draft.blocking)
                     TextEditor(text: $domains)
+                        .accessibilityLabel("Blocked domains, one per line")
                         .font(.system(.body, design: .monospaced)).frame(height: 84)
                     Text("One domain per line. Changes affect future loads in this profile.")
                         .font(.caption).foregroundStyle(.secondary)

@@ -54,6 +54,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         field.setAccessibilityLabel("Address and search")
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        progress.setAccessibilityLabel("Page loading progress")
         progress.isIndeterminate = false
         progress.style = .bar
         progress.controlSize = .mini
@@ -167,7 +168,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     }
 
     @objc private func submit() {
-        guard let url = Address.resolve(field.stringValue) else {
+        guard let url = Address.resolve(field.stringValue, engine: model.settings.searchEngine) else {
             NSSound.beep()
             return
         }
@@ -183,7 +184,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
 
     func controlTextDidChange(_ notification: Notification) {
         guard let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText(),
-              model.browser != nil else { suggestions.dismiss(); return }
+              model.settings.suggestHistory, model.browser != nil else { suggestions.dismiss(); return }
         suggestions.show(model.library.suggestions(for: editor.string, in: model.profile), below: field)
     }
 

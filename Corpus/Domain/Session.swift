@@ -52,6 +52,12 @@ struct Session: Codable, Equatable, Sendable {
     var tab: Tab? { workspace.selectedIndex.map { workspace.tabs[$0] } }
     var panes: [Pane] { workspaces.flatMap { $0.tabs.flatMap { $0.root.panes } } }
 
+    mutating func startBlank() {
+        workspace.expanded = true
+        if let tab, !tab.isPinned, case .leaf(let pane) = tab.root, pane.content == .browser(nil) { return }
+        workspace.insert(Tab(.browser(nil)))
+    }
+
     mutating func editTab(_ edit: (inout Tab) -> Void) {
         guard let index = workspace.selectedIndex else { return }
         edit(&workspace.tabs[index])
@@ -96,7 +102,7 @@ struct Session: Codable, Equatable, Sendable {
 
     func location(of paneID: UUID) -> (workspace: Int, tab: Int)? {
         for (index, group) in workspaces.enumerated() {
-            if let tab = group.tabs.firstIndex(where: { $0.root.panes.contains { $0.id == paneID } }) {
+            if let tab = group.tabs.firstIndex(where: { $0.root.pane(paneID) != nil }) {
                 return (index, tab)
             }
         }
@@ -116,13 +122,14 @@ struct Session: Codable, Equatable, Sendable {
     var isValid: Bool {
         var ids = Set<UUID>()
         let registered = Set(profiles.map(\.id))
-        guard registered.count == profiles.count, registered.contains(BrowserProfile.standard.id),
+        guard sidebarWidth.isFinite, (0...10_000).contains(sidebarWidth),
+              registered.count == profiles.count, registered.contains(BrowserProfile.standard.id),
               !registered.contains(BrowserProfile.ephemeral.id),
               workspaces.contains(where: { $0.id == selectedWorkspace }) else { return false }
         for item in closedTabs ?? [] {
             guard item.index >= 0, workspaces.contains(where: { $0.id == item.workspace }),
-                  ids.insert(item.tab.id).inserted, item.tab.root.panes.contains(where: { $0.id == item.tab.focus }) else { return false }
-            for pane in item.tab.root.panes where !ids.insert(pane.id).inserted { return false }
+                  ids.insert(item.tab.id).inserted, item.tab.root.pane(item.tab.focus) != nil,
+                  item.tab.root.validate(ids: &ids) else { return false }
         }
         for group in workspaces {
             if let id = group.profileID, !registered.contains(id), id != BrowserProfile.ephemeral.id { return false }
@@ -130,10 +137,26 @@ struct Session: Codable, Equatable, Sendable {
                   group.tabs.isEmpty ? group.selection == nil : group.selectedIndex != nil,
                   !group.tabs.drop(while: \.isPinned).contains(where: \.isPinned) else { return false }
             for tab in group.tabs {
-                guard ids.insert(tab.id).inserted, tab.root.panes.contains(where: { $0.id == tab.focus }) else { return false }
-                for pane in tab.root.panes where !ids.insert(pane.id).inserted { return false }
+                guard ids.insert(tab.id).inserted, tab.root.pane(tab.focus) != nil,
+                      tab.root.validate(ids: &ids) else { return false }
             }
         }
         return true
+    }
+}
+
+private extension LayoutNode {
+    func validate(ids: inout Set<UUID>) -> Bool {
+        switch self {
+        case .leaf(let pane):
+            guard ids.insert(pane.id).inserted else { return false }
+            switch pane.content {
+            case .browser(let url): return url == nil || url?.isWebAddress == true
+            case .terminal(let path): return path.hasPrefix("/") && !path.utf8.contains(0)
+            }
+        case .split(let id, _, let fraction, let a, let b):
+            return ids.insert(id).inserted && (0.05...0.95).contains(fraction)
+                && a.validate(ids: &ids) && b.validate(ids: &ids)
+        }
     }
 }

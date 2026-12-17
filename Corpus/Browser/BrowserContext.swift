@@ -50,6 +50,7 @@ final class BrowserContext {
         config.websiteDataStore = store
         config.userContentController = content
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.preferences.inactiveSchedulingPolicy = .throttle
         return config
     }
 }

@@ -31,6 +31,9 @@ final class PaneCanvas: NSView {
         for pane in panes where frames[pane.id] == nil {
             guard let instance = live[pane.id] else { continue }
             let frame = PaneFrame(id: pane.id, view: instance.view)
+            frame.setAccessibilityElement(true)
+            frame.setAccessibilityRole(.group)
+            frame.setAccessibilityLabel(pane.content.isBrowser ? "Browser pane" : "Terminal pane")
             addSubview(frame)
             frames[pane.id] = frame
         }
@@ -44,7 +47,10 @@ final class PaneCanvas: NSView {
     }
 
     func highlight(_ id: UUID?) {
-        for (pane, frame) in frames { frame.highlighted = frames.count > 1 && pane == id }
+        for (pane, frame) in frames {
+            frame.highlighted = frames.count > 1 && pane == id
+            frame.setAccessibilitySelected(pane == id)
+        }
     }
 
     private func addHandles(_ node: LayoutNode) {
@@ -84,6 +90,7 @@ final class PaneCanvas: NSView {
             let (leading, rest) = rect.divided(atDistance: position, from: edge)
             let (divider, trailing) = rest.divided(atDistance: min(5, length), from: edge)
             handles[id]?.region = rect
+            handles[id]?.setAccessibilityValueDescription("\(Int(fraction * 100)) percent")
             handles[id]?.frame = divider
             place(first, in: leading)
             place(second, in: trailing)
@@ -123,9 +130,23 @@ final class ResizeHandle: NSView {
     init(sideBySide: Bool) {
         self.sideBySide = sideBySide
         super.init(frame: .zero)
+        setAccessibilityElement(true)
         setAccessibilityRole(.splitter)
+        setAccessibilityLabel(sideBySide ? "Resize left and right panes" : "Resize top and bottom panes")
+        setAccessibilityOrientation(sideBySide ? .vertical : .horizontal)
     }
     required init?(coder: NSCoder) { nil }
+
+    override func accessibilityPerformIncrement() -> Bool { adjust(24) }
+    override func accessibilityPerformDecrement() -> Bool { adjust(-24) }
+
+    private func adjust(_ amount: CGFloat) -> Bool {
+        guard let drag else { return false }
+        drag(NSPoint(x: frame.midX + (sideBySide ? amount : 0), y: frame.midY + (sideBySide ? 0 : amount)))
+        superview?.layoutSubtreeIfNeeded()
+        NSAccessibility.post(element: self, notification: .valueChanged)
+        return true
+    }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: sideBySide ? .resizeLeftRight : .resizeUpDown)

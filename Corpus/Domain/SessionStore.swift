@@ -50,26 +50,56 @@ final class SessionStore: Sendable {
         try database.read { db in try Self.read(db).session }
     }
 
-    private static func read(_ db: Database) throws -> (session: Session, fallback: Bool) {
-        let rows = try Row.fetchAll(db, sql: "SELECT id, CAST(snapshot AS BLOB) AS snapshot FROM session ORDER BY id")
-        if rows.isEmpty { return (Session(), false) }
-        for row in rows {
-            let data: Data = row["snapshot"]
-            if let session = try? JSONDecoder().decode(Session.self, from: data), session.isValid {
-                return (session, (row["id"] as Int) != 1)
-            }
-        }
-        throw CocoaError(.fileReadCorruptFile)
+    struct Startup {
+        let session: Session
+        let needsRecovery: Bool
+        let repeatedInterruption: Bool
+        let earlier: Session?
     }
 
-    /// Keep a durable launch marker until the final checkpoint commits.
-    func begin() throws -> (session: Session, needsRecovery: Bool) {
+    // Slots 1 and 2 are the current and previous distinct snapshots. Slot 3
+    // survives all autosaves until the next successful, normal termination.
+    private static func read(_ db: Database, interruptions: Int = 0) throws -> Startup {
+        let rows = try Row.fetchAll(db, sql: "SELECT id, CAST(snapshot AS BLOB) AS snapshot FROM session ORDER BY id")
+        func decode(_ row: Row) -> Session? {
+            let data: Data = row["snapshot"]
+            guard let state = try? JSONDecoder().decode(Session.self, from: data),
+                  state.isValid, !state.workspaces.contains(where: { $0.profileID == BrowserProfile.ephemeral.id })
+            else { return nil }
+            return state
+        }
+        for row in rows {
+            guard let current = decode(row) else { continue }
+            let slot: Int = row["id"]
+            let recovery = interruptions > 0 || slot != 1
+            var earlier: Session?
+            if recovery {
+                for candidate in rows.reversed() where (candidate["id"] as Int) > slot {
+                    if let state = decode(candidate), state != current { earlier = state; break }
+                }
+            }
+            return Startup(session: current, needsRecovery: recovery,
+                           repeatedInterruption: interruptions > 1, earlier: earlier)
+        }
+        guard rows.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        return Startup(session: Session(), needsRecovery: interruptions > 0,
+                       repeatedInterruption: interruptions > 1, earlier: nil)
+    }
+
+    /// Preserve the v1 launch marker. A second marker means a recovery
+    /// attempt itself was interrupted. Only a final checkpoint clears both.
+    func begin() throws -> Startup {
         try database.write { db in
-            let result = try Self.read(db)
-            let interrupted = try Int.fetchOne(db, sql: "SELECT id FROM running WHERE id = 1") != nil
-            if result.fallback { try db.execute(sql: "DELETE FROM session WHERE id = 1") }
-            try db.execute(sql: "INSERT OR REPLACE INTO running VALUES (1)")
-            return (result.session, interrupted || result.fallback)
+            let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM running") ?? 0
+            let result = try Self.read(db, interruptions: count)
+            if result.needsRecovery {
+                // Don't let a corrupt latest row replace the good fallback.
+                let current = try Self.encode(result.session)
+                try db.execute(sql: "INSERT OR REPLACE INTO session VALUES (1, ?)", arguments: [current])
+            }
+            try db.execute(sql: "INSERT OR IGNORE INTO running VALUES (1)")
+            if count > 0 { try db.execute(sql: "INSERT OR IGNORE INTO running VALUES (2)") }
+            return result
         }
     }
 
@@ -94,14 +124,25 @@ final class SessionStore: Sendable {
         try writer.sync { try write(session, final: true) }
     }
 
-    private func write(_ session: Session, final: Bool = false) throws {
+    private static func encode(_ session: Session) throws -> Data {
         let snapshot = session.snapshot
         guard snapshot.isValid else { throw CocoaError(.fileWriteUnknown) }
-        let data = try JSONEncoder().encode(snapshot)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(snapshot)
+    }
+
+    private func write(_ session: Session, final: Bool = false) throws {
+        let data = try Self.encode(session)
         try database.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO session SELECT 2, snapshot FROM session WHERE id = 1 AND snapshot != ?", arguments: [data])
-            try db.execute(sql: "INSERT OR REPLACE INTO session (id, snapshot) VALUES (1, ?)", arguments: [data])
-            if final { try db.execute(sql: "DELETE FROM running") }
+            if try Data.fetchOne(db, sql: "SELECT snapshot FROM session WHERE id = 1") != data {
+                try db.execute(sql: "INSERT OR REPLACE INTO session SELECT 2, snapshot FROM session WHERE id = 1")
+                try db.execute(sql: "INSERT OR REPLACE INTO session VALUES (1, ?)", arguments: [data])
+            }
+            if final {
+                try db.execute(sql: "INSERT OR REPLACE INTO session VALUES (3, ?)", arguments: [data])
+                try db.execute(sql: "DELETE FROM running")
+            }
         }
     }
 }

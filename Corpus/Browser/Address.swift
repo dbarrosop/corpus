@@ -1,7 +1,7 @@
 import Foundation
 
 enum Address {
-    static func resolve(_ input: String) -> URL? {
+    static func resolve(_ input: String, engine: SearchEngine = .duckDuckGo) -> URL? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
 
@@ -14,7 +14,8 @@ enum Address {
         }
         var search = URLComponents()
         search.scheme = "https"
-        search.host = "duckduckgo.com"
+        search.host = engine.endpoint.host
+        search.path = engine.endpoint.path
         search.queryItems = [URLQueryItem(name: "q", value: text)]
         search.percentEncodedQuery = search.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return search.url

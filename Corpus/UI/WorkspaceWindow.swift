@@ -4,10 +4,16 @@ import WebKit
 final class WorkspaceWindow: NSWindow {
     var onPane: ((UUID) -> Void)?
     var onCycle: ((Int) -> Void)?
+    var onInput: ((UUID) -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
-            trackPane(contentView?.hitTest(event.locationInWindow))
+            trackPane(contentView?.hitTest(event.locationInWindow), input: true)
+        } else if event.type == .keyDown, !(firstResponder is TerminalView),
+                  !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v" {
+            // WebKit can use a child view as first responder. Record input
+            // without re-selecting the pane on every character.
+            trackPane(firstResponder as? NSView, input: true, focus: false)
         }
         super.sendEvent(event)
     }
@@ -18,11 +24,12 @@ final class WorkspaceWindow: NSWindow {
         return changed
     }
 
-    private func trackPane(_ view: NSView?) {
+    private func trackPane(_ view: NSView?, input: Bool = false, focus: Bool = true) {
         var current = view
         while let child = current {
             if let frame = child as? PaneFrame {
-                onPane?(frame.id)
+                if input { onInput?(frame.id) }
+                if focus { onPane?(frame.id) }
                 break
             }
             current = child.superview
@@ -45,6 +52,7 @@ final class WorkspaceWindow: NSWindow {
 final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     let model: WorkspaceController
     let workspace: WorkspaceView
+    var settingsPanel: NSPanel?
     var libraryPanel: NSPanel?
     var sourcePanel: NSPanel?
     var commandPalette: CommandPalette?
@@ -74,6 +82,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         model.onNavigation = { [weak self] in self?.closePageTools() }
         model.onDownload = { [weak self] in self?.showLibrary(.downloads, focus: false) }
         window.onPane = { [weak model] in model?.focus($0) }
+        window.onInput = { [weak model] id in
+            if case .browser(let browser) = model?.live[id] { browser.receivedInput = true }
+        }
         window.onCycle = { [weak model] in model?.cycle($0) }
         model.onUpdate = { [weak self] in self?.update($0) }
         model.onSaveError = { [weak self] in self?.report($0) }
@@ -132,6 +143,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         navigation.dismissSuggestions()
         commandPalette?.orderOut(nil)
+        settingsPanel?.close()
         libraryPanel?.close()
         closePageTools()
     }

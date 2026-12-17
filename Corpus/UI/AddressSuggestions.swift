@@ -71,6 +71,8 @@ final class AddressSuggestions: NSPanel {
         let next = ((index ?? (step > 0 ? -1 : 0)) + step + urls.count) % urls.count
         buttons[next].state = .on
         index = next
+        NSAccessibility.post(element: buttons[next], notification: .announcementRequested,
+                             userInfo: [.announcement: urls[next].absoluteString, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
     func dismiss() {

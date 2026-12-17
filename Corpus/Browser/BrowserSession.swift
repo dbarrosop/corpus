@@ -15,8 +15,15 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     var onChange: (() -> Void)?
     var onOpen: ((URL) -> Void)?
     var onOpenBeside: ((URL) -> Void)?
+    var lastVisible = ContinuousClock.now
+    var receivedInput = false
+    var openedPopup = false
+    private var pendingGET = false
+    private(set) var finishedGET = false
+    private var changePending = false
     private var observations: [NSKeyValueObservation] = []
     private let message = NSTextField(wrappingLabelWithString: "")
+    private let retry = NSButton(title: "Reload Page", target: nil, action: nil)
     private(set) var requestedURL: URL?
 
     var address: String { (webView.url ?? requestedURL)?.absoluteString ?? "" }
@@ -40,7 +47,14 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         message.textColor = .secondaryLabelColor
         message.translatesAutoresizingMaskIntoConstraints = false
         webView.addSubview(message)
+        retry.target = self
+        retry.action = #selector(reload)
+        retry.isHidden = true
+        retry.translatesAutoresizingMaskIntoConstraints = false
+        webView.addSubview(retry)
         NSLayoutConstraint.activate([
+            retry.centerXAnchor.constraint(equalTo: webView.centerXAnchor),
+            retry.topAnchor.constraint(equalTo: message.bottomAnchor, constant: 12),
             message.centerXAnchor.constraint(equalTo: webView.centerXAnchor),
             message.centerYAnchor.constraint(equalTo: webView.centerYAnchor),
             message.widthAnchor.constraint(lessThanOrEqualTo: webView.widthAnchor, multiplier: 0.8)
@@ -58,7 +72,16 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private func watch<T>(_ path: KeyPath<WKWebView, T>) {
         observations.append(webView.observe(path) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.onChange?() }
+            // WebKit's UI properties change on the main thread. Loading,
+            // URL, progress and history often all change in the same turn.
+            MainActor.assumeIsolated {
+                guard let self, !self.changePending else { return }
+                self.changePending = true
+                DispatchQueue.main.async { [weak self] in
+                    self?.changePending = false
+                    self?.onChange?()
+                }
+            }
         })
     }
 
@@ -70,7 +93,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         onChange?()
     }
 
-    func reload() {
+    @objc func reload() {
         if webView.url != nil { webView.reload() }
         else if let requestedURL { load(requestedURL) }
     }
@@ -123,6 +146,11 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             return .cancel
         }
+        if action.targetFrame?.isMainFrame == true {
+            pendingGET = action.request.httpMethod == "GET" && action.request.httpBody == nil
+                && action.request.httpBodyStream == nil && action.navigationType != .formSubmitted
+                && action.navigationType != .formResubmitted
+        }
         return .allow
     }
 
@@ -159,23 +187,35 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        finishedGET = false
+        retry.isHidden = true
         onNavigation?()
         message.isHidden = true
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        receivedInput = false
         requestedURL = webView.url
         onChange?()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        finishedGET = pendingGET
+        pendingGET = false
         if let url = webView.url, url.isWebAddress { onVisit?(url) }
         onChange?()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finishedGET = false
+        onNavigation?()
         message.stringValue = "The web process stopped. Press ⌘R to reload this page."
         message.isHidden = false
+        retry.isHidden = requestedURL == nil && webView.url == nil
+        if webView.window != nil {
+            NSAccessibility.post(element: webView, notification: .announcementRequested,
+                                 userInfo: [.announcement: message.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
         onChange?()
     }
 

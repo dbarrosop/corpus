@@ -111,7 +111,7 @@ struct Sidebar: View {
                 Image(systemName: group.expanded ? "chevron.down" : "chevron.right")
                     .frame(width: 14, height: 22).contentShape(Rectangle())
             }
-            .accessibilityLabel(group.expanded ? "Collapse" : "Expand")
+            .accessibilityLabel((group.expanded ? "Collapse " : "Expand ") + group.name)
             Button { model.select(group.id) } label: {
                 HStack {
                     Text(group.name).fontWeight(.semibold).lineLimit(1)
@@ -140,6 +140,14 @@ struct Sidebar: View {
     }
 }
 
+private extension Tab {
+    var accessibilitySummary: String {
+        let type = current.content.isBrowser ? "Browser" : "Terminal"
+        let count = root.panes.count
+        return (isPinned ? "Pinned " : "") + type + (count > 1 ? ", \(count) panes" : "")
+    }
+}
+
 private struct TabRow: View {
     let tab: Tab
     let group: Workspace
@@ -160,6 +168,9 @@ private struct TabRow: View {
                             .foregroundStyle(exit > 0 ? Color.orange : .green)
                             .help(exit < 0 ? "Command finished" : "Command finished with status \(exit)")
                     }
+                    if model.isSleeping(tab) {
+                        Image(systemName: "moon.zzz").foregroundStyle(.secondary).help("Hibernating")
+                    }
                     if tab.isPinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary) }
                     if tab.root.panes.count > 1 {
                         Image(systemName: "rectangle.split.2x1").foregroundStyle(.secondary)
@@ -167,6 +178,10 @@ private struct TabRow: View {
                 }
                 .contentShape(Rectangle())
             }
+            .accessibilityLabel(model.title(for: tab))
+            .accessibilityValue(tab.accessibilitySummary + (model.isSleeping(tab) ? ", hibernating" : ""))
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityAction(named: tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
             if !tab.isPinned && (hovering || active) {
                 Button { model.closeTab(tab.id) } label: {
                     Image(systemName: "xmark").font(.caption).frame(width: 18, height: 22)
@@ -174,6 +189,7 @@ private struct TabRow: View {
                 }
                 .foregroundStyle(.secondary)
                 .help("Close Tab")
+                .accessibilityLabel("Close " + model.title(for: tab))
             }
         }
         .buttonStyle(.plain)

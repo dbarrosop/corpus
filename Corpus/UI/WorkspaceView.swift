@@ -22,6 +22,7 @@ final class WorkspaceView: NSView {
         addSubview(canvas)
         addSubview(findBar)
         addSubview(divider)
+        divider.setAccessibilityLabel("Resize sidebar")
         divider.drag = { [weak self] point in
             guard let self else { return }
             model.resizeSidebar(min(400, max(205, point.x)))
@@ -38,6 +39,7 @@ final class WorkspaceView: NSView {
         sidebar.isHidden = hidden
         divider.isHidden = hidden
         sidebar.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        divider.setAccessibilityValueDescription("\(Int(width)) points")
         divider.frame = NSRect(x: width - 2, y: 0, width: 7, height: bounds.height)
         let inset = findBar.isHidden ? 0.0 : 36.0
         let available = max(0, bounds.width - width - 10)

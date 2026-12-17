@@ -18,6 +18,9 @@ final class TerminalView: NSView {
 
     init(directory: String) {
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.textArea)
+        setAccessibilityLabel("Terminal")
         let runtime = GhosttyRuntime.shared
         if let app = runtime.app {
             // Ghostty installs and manages its own Metal layer on this view.
@@ -71,6 +74,12 @@ final class TerminalView: NSView {
         guard let surface else { return }
         self.surface = nil
         ghostty_surface_free(surface)
+    }
+
+    // Expose only the visible viewport on request, never background scrollback.
+    override func accessibilityValue() -> Any? {
+        guard window?.isVisible == true else { return nil }
+        return text(selectionOnly: false)
     }
 
     override var acceptsFirstResponder: Bool { true }

@@ -1,0 +1,63 @@
+import Foundation
+import Observation
+
+enum SearchEngine: String, CaseIterable {
+    case duckDuckGo = "DuckDuckGo"
+    case google = "Google"
+    case bing = "Bing"
+
+    var endpoint: (host: String, path: String) {
+        switch self {
+        case .duckDuckGo: ("duckduckgo.com", "")
+        case .google: ("www.google.com", "/search")
+        case .bing: ("www.bing.com", "/search")
+        }
+    }
+}
+
+@MainActor @Observable
+final class AppSettings {
+    enum Appearance: String, CaseIterable { case system = "System", light = "Light", dark = "Dark" }
+    static let zoomValues = [75, 90, 100, 110, 125, 150, 175, 200]
+    static let limits = [0, 3, 8, 16, 32]
+    private let defaults: UserDefaults?
+    @ObservationIgnored var onLimitChange: (() -> Void)?
+    var backgroundLimit: Int {
+        didSet { defaults?.set(backgroundLimit, forKey: "backgroundLimit"); onLimitChange?() }
+    }
+    @ObservationIgnored var onAppearanceChange: (() -> Void)?
+    @ObservationIgnored var onZoomChange: (() -> Void)?
+
+    var appearance: Appearance {
+        didSet { defaults?.set(appearance.rawValue, forKey: "appearance"); onAppearanceChange?() }
+    }
+    var searchEngine: SearchEngine {
+        didSet { defaults?.set(searchEngine.rawValue, forKey: "searchEngine") }
+    }
+    var suggestHistory: Bool {
+        didSet { defaults?.set(suggestHistory, forKey: "suggestHistory") }
+    }
+    var blankOnLaunch: Bool {
+        didSet { defaults?.set(blankOnLaunch, forKey: "blankOnLaunch") }
+    }
+    var notifyCompletion: Bool {
+        didSet { defaults?.set(notifyCompletion, forKey: "notifyCompletion") }
+    }
+    var pageZoom: Int {
+        didSet { defaults?.set(pageZoom, forKey: "pageZoom"); onZoomChange?() }
+    }
+
+    // Only the app supplies .standard. Hosted workspaces are isolated by default.
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        let limit = defaults?.integer(forKey: "backgroundLimit") ?? 0
+        backgroundLimit = Self.limits.contains(limit) ? limit : 0
+        appearance = Appearance(rawValue: defaults?.string(forKey: "appearance") ?? "") ?? .system
+        searchEngine = SearchEngine(rawValue: defaults?.string(forKey: "searchEngine") ?? "") ?? .duckDuckGo
+        suggestHistory = defaults?.object(forKey: "suggestHistory") as? Bool ?? true
+        blankOnLaunch = defaults?.bool(forKey: "blankOnLaunch") ?? false
+        notifyCompletion = defaults?.object(forKey: "notifyCompletion") as? Bool ?? true
+        let zoom = defaults?.integer(forKey: "pageZoom") ?? 100
+        pageZoom = Self.zoomValues.contains(zoom) ? zoom : 100
+    }
+}

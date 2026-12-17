@@ -10,6 +10,7 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         super.init(frame: frame)
         isHidden = true
         field.placeholderString = "Find in page"
+        field.setAccessibilityLabel("Find in page")
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.delegate = self
@@ -58,6 +59,10 @@ final class FindBar: NSView, NSSearchFieldDelegate {
         browser?.find(query, backwards: backwards) { [weak self, generation] found in
             guard let self, self.generation == generation else { return }
             self.result.stringValue = query.isEmpty || found ? "" : "Not found"
+            if !query.isEmpty && !found {
+                NSAccessibility.post(element: self.field, notification: .announcementRequested,
+                                     userInfo: [.announcement: "Not found", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+            }
         }
     }
 

@@ -192,6 +192,66 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testHibernationKeepsEditsAndRestoresHistory() async throws {
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+        let first = try XCTUnwrap(model.session.tab)
+        let released = { [weak initial = model.browser] in initial == nil }
+        func load(_ path: String) async throws {
+            let browser = try XCTUnwrap(model.browser)
+            browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)")))
+            try await waitFor(browser.webView, path: path)
+            for _ in 0..<100 where !browser.finishedGET { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(browser.finishedGET)
+        }
+        try await load("/one")
+        try await load("/two")
+        model.newBrowser()
+        try await load("/draft")
+        let editor = try XCTUnwrap(model.browser)
+        _ = try await editor.webView.evaluateJavaScript("document.body.innerHTML='<textarea>unsaved</textarea>'; void 0")
+        model.newBrowser()
+        try await load("/pinned")
+        let pin = try XCTUnwrap(model.session.tab)
+        model.togglePin(pin.id)
+        model.newBrowser()
+        try await load("/recent")
+        let recent = try XCTUnwrap(model.browser)
+        let recentID = try XCTUnwrap(model.session.tab?.focus)
+        model.newTerminal()
+        let terminal = try XCTUnwrap(model.terminal)
+        model.newBrowser()
+        await model.hibernateBackgroundPages(keeping: 0)
+        XCTAssertEqual(model.sleepingCount, 0)
+        model.settings.backgroundLimit = 3
+        await model.hibernateBackgroundPages(keeping: 1)
+        XCTAssertEqual(model.sleepingCount, 1)
+        XCTAssertTrue(model.isSleeping(first))
+        XCTAssertNotNil(model.live[recentID])
+        recent.receivedInput = true
+        await model.hibernateBackgroundPages(keeping: 0)
+        XCTAssertEqual(model.sleepingCount, 1)
+        XCTAssertTrue(model.isSleeping(first))
+        XCTAssertNil(model.live[first.focus])
+        XCTAssertTrue(released())
+        XCTAssertNotNil(terminal.surface)
+        XCTAssertNotNil(model.live[pin.focus])
+        model.select(model.session.selectedWorkspace, tab: first.id)
+        let restored = try XCTUnwrap(model.browser)
+        try await waitFor(restored.webView, path: "/two")
+        XCTAssertTrue(restored.webView.canGoBack)
+        XCTAssertEqual(model.sleepingCount, 0)
+        let value = try await editor.webView.evaluateJavaScript("document.querySelector('textarea').value")
+        XCTAssertEqual(value as? String, "unsaved")
+    }
+
+    @MainActor
     func testMediaDelegatesAndAuthenticationSheet() async throws {
         let (listener, port) = try await startServer()
         defer { listener.cancel() }

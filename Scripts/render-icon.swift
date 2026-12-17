@@ -39,101 +39,76 @@ func tile(inset: CGFloat) -> CGPath {
     return path
 }
 
+// Plain black: the icon is the split itself, a browser half and a
+// terminal half, with only the two glyphs in color.
 func drawTile(_ context: CGContext) {
     context.saveGState()
-    context.setShadow(offset: CGSize(width: 0, height: -12 * context.ctm.a), blur: 20 * context.ctm.a, color: color(0x00150f, alpha: 0.32))
-    context.setFillColor(color(0x041a14))
+    context.setShadow(offset: CGSize(width: 0, height: -10 * context.ctm.a), blur: 22 * context.ctm.a,
+                      color: color(0x000000, alpha: 0.35))
+    context.setFillColor(color(0x000000))
     context.addPath(tile(inset: 0))
     context.fillPath()
     context.restoreGState()
 
+    // A faint rim so the icon doesn't disappear on a dark Dock.
     context.saveGState()
     context.addPath(tile(inset: 0))
     context.clip()
-    context.drawLinearGradient(gradient([color(0x103f31), color(0x07271e), color(0x031712)]),
-                         start: CGPoint(x: 380, y: 100), end: CGPoint(x: 640, y: 924),
-                         options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-    context.setStrokeColor(color(0x87ffcc, alpha: 0.18))
+    context.setStrokeColor(color(0xffffff, alpha: 0.14))
     context.setLineWidth(4)
     context.addPath(tile(inset: 3))
     context.strokePath()
     context.restoreGState()
 }
 
-// A wide, squared-off C with cut corners, like a bitmap console glyph.
-func letter() -> CGPath {
-    let points: [(CGFloat, CGFloat)] = [
-        (776,397), (669,397), (669,361), (617,309), (411,309), (336,384),
-        (336,640), (411,715), (617,715), (669,663), (669,627), (776,627),
-        (776,714), (662,828), (361,828), (224,691), (224,333), (361,196),
-        (662,196), (776,310)
-    ]
-    let path = CGMutablePath()
-    path.move(to: CGPoint(x: 776, y: 356))
-    for (index, point) in points.enumerated() {
-        let next = points[(index + 1) % points.count]
-        path.addArc(tangent1End: CGPoint(x: point.0, y: point.1),
-                    tangent2End: CGPoint(x: next.0, y: next.1), radius: [0,1,10,11].contains(index) ? 8 : 26)
-    }
-    path.closeSubpath()
-    return path
-}
-
 func drawMark(_ context: CGContext, pixels: Int) {
     let small = pixels <= 32
-    context.saveGState()
-    context.setShadow(offset: .zero, blur: 34 * context.ctm.a, color: color(0x32fc94, alpha: 0.24))
-    context.setFillColor(color(0x22ed80))
-    context.addPath(letter())
-    context.fillPath()
-    context.restoreGState()
-    context.saveGState()
-    context.addPath(letter())
-    context.clip()
-    context.drawLinearGradient(gradient([color(0x74ffbd), color(0x3dff91), color(0x17d776)]),
-                         start: CGPoint(x: 450, y: 194), end: CGPoint(x: 450, y: 830), options: [])
-    context.restoreGState()
 
-    // The globe is tilted on its axis. Remove the finer parallels at Dock sizes.
-    context.saveGState()
-    context.translateBy(x: 522, y: 512)
-    context.rotate(by: -CGFloat.pi / 8)
-    let radius: CGFloat = 136
-    context.setStrokeColor(color(0xf4fff9))
-    context.setLineWidth(pixels == 16 ? 47 : small ? 33 : 25)
-    context.strokeEllipse(in: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2))
-    context.setLineWidth(pixels == 16 ? 36 : small ? 25 : 18)
-    if pixels == 16 {
-        context.move(to: CGPoint(x: 0, y: -radius))
-        context.addLine(to: CGPoint(x: 0, y: radius))
-    } else {
-        context.addEllipse(in: CGRect(x: -radius * 0.43, y: -radius, width: radius * 0.86, height: radius * 2))
-    }
-    context.move(to: CGPoint(x: -radius, y: 0))
-    context.addLine(to: CGPoint(x: radius, y: 0))
-    if !small {
-        for sign: CGFloat in [-1, 1] {
-            context.move(to: CGPoint(x: -111, y: sign * 81))
-            context.addQuadCurve(to: CGPoint(x: 111, y: sign * 81), control: CGPoint(x: 0, y: sign * 54))
-        }
-    }
+    // The pane divider.
+    context.setStrokeColor(color(0xffffff, alpha: small ? 0.35 : 0.22))
+    context.setLineWidth(small ? 22 : 8)
+    context.setLineCap(.round)
+    context.move(to: CGPoint(x: 512, y: small ? 250 : 270))
+    context.addLine(to: CGPoint(x: 512, y: small ? 774 : 754))
     context.strokePath()
+
+    // Browser half: a globe.
+    let globe = CGPoint(x: small ? 312 : 312, y: 512)
+    let globeRadius: CGFloat = small ? 132 : 116
+    context.saveGState()
+    context.setStrokeColor(color(0x6f8bff))
+    context.setLineWidth(pixels == 16 ? 60 : small ? 44 : 26)
+    context.strokeEllipse(in: CGRect(x: globe.x - globeRadius, y: globe.y - globeRadius,
+                                     width: globeRadius * 2, height: globeRadius * 2))
+    if pixels > 16 {
+        context.setLineWidth(small ? 34 : 20)
+        context.strokeEllipse(in: CGRect(x: globe.x - globeRadius * 0.45, y: globe.y - globeRadius,
+                                         width: globeRadius * 0.9, height: globeRadius * 2))
+        context.move(to: CGPoint(x: globe.x - globeRadius, y: globe.y))
+        context.addLine(to: CGPoint(x: globe.x + globeRadius, y: globe.y))
+        context.strokePath()
+    }
     context.restoreGState()
 
-    // A shell prompt in the counter opening, simplified at small sizes.
-    guard pixels > 16 else { return }
-    if small { context.translateBy(x: 24, y: 0) }
-    context.setLineWidth(small ? 50 : 36)
+    // Terminal half: a prompt.
+    context.saveGState()
+    let arm: CGFloat = small ? 84 : 70
+    let start: CGFloat = small ? 608 : 618
+    context.setStrokeColor(color(0x6ff5c2))
+    context.setLineWidth(pixels == 16 ? 64 : small ? 50 : 36)
+    context.setLineCap(.round)
     context.setLineJoin(.round)
-    context.setStrokeColor(color(0x45ff97))
-    context.move(to: CGPoint(x: 708, y: 453))
-    context.addLine(to: CGPoint(x: 767, y: 512))
-    context.addLine(to: CGPoint(x: 708, y: 571))
+    context.move(to: CGPoint(x: start, y: 512 - arm))
+    context.addLine(to: CGPoint(x: start + arm, y: 512))
+    context.addLine(to: CGPoint(x: start, y: 512 + arm))
     context.strokePath()
-    if !small {
-        context.setFillColor(color(0xf4fff9))
-        context.fill(CGRect(x: 776, y: 551, width: 64, height: 30))
+    if pixels > 16 {
+        context.setStrokeColor(color(0xf4f6ff))
+        context.move(to: CGPoint(x: start + arm + (small ? 48 : 40), y: 512 + arm))
+        context.addLine(to: CGPoint(x: start + arm + (small ? 104 : 96), y: 512 + arm))
+        context.strokePath()
     }
+    context.restoreGState()
 }
 
 func image(pixels: Int) -> Data {

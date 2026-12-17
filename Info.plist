@@ -4,6 +4,16 @@
 <dict>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
+    <key>LSFileQuarantineEnabled</key>
+    <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>Use the camera on websites where you approve video capture.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Use the microphone on websites where you approve audio capture.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Share your location with websites only when you approve.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Share your location with websites only when you approve.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoadsInWebContent</key>

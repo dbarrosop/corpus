@@ -4,6 +4,13 @@ import WebKit
 @MainActor
 final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
+    let context: BrowserContext
+    var onVisit: ((URL) -> Void)?
+    var onPopup: ((WKWebViewConfiguration) -> WKWebView?)?
+    var onClosePopup: (() -> Void)?
+    var onDownload: (() -> Void)?
+    let isPopup: Bool
+    var openerTabID: UUID?
     var onChange: (() -> Void)?
     var onOpen: ((URL) -> Void)?
     private var observations: [NSKeyValueObservation] = []
@@ -16,12 +23,12 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         return webView.url?.host ?? requestedURL?.host ?? "New Tab"
     }
 
-    init(url: URL?) {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
-        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        webView = WKWebView(frame: .zero, configuration: configuration)
+    init(url: URL?, context: BrowserContext = BrowserContext(.standard), popup: WKWebViewConfiguration? = nil) {
+        self.context = context
+        isPopup = popup != nil
+        webView = WKWebView(frame: .zero, configuration: popup ?? context.configuration())
         super.init()
+        webView.isInspectable = false
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -37,6 +44,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
             message.widthAnchor.constraint(lessThanOrEqualTo: webView.widthAnchor, multiplier: 0.8)
         ])
         message.stringValue = "Search or enter an address with ⌘L"
+        message.isHidden = isPopup
         watch(\.title)
         watch(\.url)
         watch(\.canGoBack)
@@ -65,6 +73,14 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         else if let requestedURL { load(requestedURL) }
     }
 
+    func find(_ text: String, backwards: Bool = false, completion: @escaping @MainActor (Bool) -> Void) {
+        let config = WKFindConfiguration()
+        config.backwards = backwards
+        config.wraps = true
+        config.caseSensitive = false
+        webView.find(text, configuration: config) { result in completion(result.matchFound) }
+    }
+
     func close() {
         observations.removeAll()
         webView.navigationDelegate = nil
@@ -72,21 +88,67 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.stopLoading()
         onChange = nil
         onOpen = nil
+        onVisit = nil
+        onPopup = nil
+        onClosePopup = nil
+        onDownload = nil
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
+        do { try await context.prepare() } catch {
+            message.stringValue = "Content blocking could not start. Check the rules in Profiles."
+            message.isHidden = false
+            return .cancel
+        }
+        let dataDownload = ["blob", "data"].contains(url.scheme?.lowercased() ?? "")
+        if action.shouldPerformDownload {
+            guard url.isWebAddress || dataDownload, webView.window != nil, action.sourceFrame.isMainFrame else { return .cancel }
+            return .download
+        }
         if action.targetFrame?.isMainFrame == false {
             let internalFrame = ["about", "data", "blob"].contains(url.scheme?.lowercased() ?? "")
             return url.isWebAddress || internalFrame ? .allow : .cancel
         }
         guard url.isWebAddress || url.absoluteString == "about:blank" else { return .cancel }
         if action.navigationType == .linkActivated,
-           action.modifierFlags.contains(.command) || action.buttonNumber == 2 || action.targetFrame == nil {
+           action.modifierFlags.contains(.command) || action.buttonNumber == 2 {
             if url.isWebAddress { onOpen?(url) }
             return .cancel
         }
-        return action.targetFrame == nil ? .cancel : .allow
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        let header = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let attachment = header?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("attachment") == true
+        if attachment || !response.canShowMIMEType {
+            return webView.window != nil && response.isForMainFrame ? .download : .cancel
+        }
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        context.downloads.start(download)
+        onDownload?()
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        context.downloads.start(download)
+        onDownload?()
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard action.targetFrame == nil, webView.window != nil,
+              let url = action.request.url, url.isWebAddress || url.absoluteString == "about:blank" else { return nil }
+        // Returning a new view with WebKit's exact configuration preserves
+        // opener/postMessage, form POST data and the profile's cookie store.
+        return onPopup?(configuration)
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if isPopup { onClosePopup?() }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -98,8 +160,20 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         onChange?()
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let url = webView.url, url.isWebAddress { onVisit?(url) }
+        onChange?()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        message.stringValue = "The web process stopped. Press ⌘R to reload this page."
+        message.isHidden = false
+        onChange?()
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code == NSURLErrorCancelled { return }
+        let failure = error as NSError
+        if failure.code == NSURLErrorCancelled || (failure.domain == "WebKitErrorDomain" && failure.code == 102) { return }
         message.stringValue = error.localizedDescription
         message.isHidden = false
         onChange?()

@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 
 extension WorkspaceWindowController: NSMenuItemValidation {
     func makeMenu() -> NSMenu {
@@ -38,6 +39,23 @@ extension WorkspaceWindowController: NSMenuItemValidation {
             edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
         }
 
+        edit.addItem(.separator())
+        command(edit, "Find in Page…", "f", #selector(findInPage))
+        command(edit, "Find Next", "g", #selector(findNext))
+        command(edit, "Find Previous", "g", #selector(findPrevious), [.command, .shift])
+
+        let browser = submenu("Browser")
+        command(browser, "Add or Remove Bookmark…", "b", #selector(toggleBookmark))
+        command(browser, "Bookmarks", "b", #selector(showBookmarks), [.command, .shift])
+        command(browser, "History", "y", #selector(showHistory))
+        command(browser, "Downloads", "j", #selector(showDownloads), [.command, .option])
+        command(browser, "Profiles and Website Settings…", ",", #selector(showProfiles))
+        command(browser, "Private Browsing", "n", #selector(showPrivate), [.command, .shift])
+
+        let develop = submenu("Develop")
+        command(develop, "Allow Web Inspector for This Page", "i", #selector(toggleInspection), [.command, .option])
+        command(develop, "View Page DOM", "u", #selector(showDOM), [.command, .option])
+
         let view = submenu("View")
         command(view, "Open Location", "l", #selector(location))
         command(view, "Reload", "r", #selector(reload))
@@ -68,12 +86,17 @@ extension WorkspaceWindowController: NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(reopen): model.canReopen
-        case #selector(reload): model.browser != nil
-        case #selector(numberedTab(_:)): model.session.workspace.tabs.indices.contains(item.tag)
+        case #selector(reopen): return model.canReopen
+        case #selector(toggleInspection):
+            item.state = model.browser?.webView.isInspectable == true ? .on : .off
+            return model.browser != nil
+        case #selector(toggleBookmark): return model.browser?.webView.url?.isWebAddress == true && !model.profile.isPrivate
+        case #selector(reload), #selector(findInPage), #selector(findNext), #selector(findPrevious),
+             #selector(showDOM): return model.browser != nil
+        case #selector(numberedTab(_:)): return model.session.workspace.tabs.indices.contains(item.tag)
         case #selector(closeActive), #selector(renameTab), #selector(splitRight), #selector(splitBelow),
-             #selector(terminalRight), #selector(terminalBelow): model.session.tab != nil
-        default: true
+             #selector(terminalRight), #selector(terminalBelow): return model.session.tab != nil
+        default: return true
         }
     }
 
@@ -89,7 +112,10 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         model.renameTab(tab.id, name: name)
     }
     @objc private func reopen() { model.reopen() }
-    @objc private func closeActive() { model.closeActive() }
+    @objc private func closeActive() {
+        if let key = NSApp.keyWindow, key !== window { key.performClose(nil) }
+        else { model.closeActive() }
+    }
     @objc private func location() { focusAddress() }
     @objc private func reload() { model.browser?.reload() }
     @objc private func sidebar() { model.toggleSidebar() }

@@ -11,15 +11,56 @@ final class WorkspaceController {
     }
     private var titles: [UUID: String] = [:]
     @ObservationIgnored private(set) var live: [UUID: LivePane] = [:]
-    @ObservationIgnored private var closed: [(workspace: UUID, index: Int, tab: Tab)] = []
+    let library: BrowserLibrary
+    @ObservationIgnored private var contexts: [UUID: BrowserContext] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let store: SessionStore?
     @ObservationIgnored var onUpdate: ((Update) -> Void)?
+    @ObservationIgnored var onDownload: (() -> Void)?
     @ObservationIgnored var onSaveError: ((Error) -> Void)?
 
     init(session: Session, store: SessionStore? = nil) {
         self.session = session
         self.store = store
+        library = BrowserLibrary(store: store)
+        library.onError = { [weak self] in self?.onSaveError?($0) }
+    }
+
+    var profile: BrowserProfile { session.profile(for: session.workspace) }
+
+    func context(for profile: BrowserProfile) -> BrowserContext {
+        if let context = contexts[profile.id] { return context }
+        let context = BrowserContext(profile)
+        contexts[profile.id] = context
+        return context
+    }
+
+    func updateProfile(_ value: BrowserProfile) async throws {
+        guard let index = session.profiles.firstIndex(where: { $0.id == value.id }) else { return }
+        let context = context(for: session.profiles[index])
+        try await context.apply(value)
+        var profiles = session.profiles
+        profiles[index] = value
+        session.savedProfiles = profiles
+        for case let .browser(browser) in live.values where browser.context === context {
+            if !value.askCamera { await browser.webView.setCameraCaptureState(.none) }
+            if !value.askMicrophone { await browser.webView.setMicrophoneCaptureState(.none) }
+        }
+        onUpdate?(.status)
+    }
+
+    func createProfile(_ name: String) {
+        let profile = BrowserProfile(id: UUID(), name: name)
+        session.savedProfiles = session.profiles + [profile]
+        addWorkspace(name, using: profile)
+    }
+
+    func activateProfile(_ profile: BrowserProfile) {
+        if let group = session.workspaces.first(where: { session.profile(for: $0).id == profile.id }) {
+            select(group.id)
+        } else {
+            addWorkspace(profile.name, using: profile)
+        }
     }
 
     var active: LivePane? { session.tab.flatMap { live[$0.focus] } }
@@ -27,7 +68,7 @@ final class WorkspaceController {
         if case let .browser(browser) = active { return browser }
         return nil
     }
-    var canReopen: Bool { !closed.isEmpty }
+    var canReopen: Bool { session.closedTabs?.isEmpty == false }
 
     func title(for tab: Tab) -> String {
         if let name = tab.name ?? titles[tab.focus] { return name }
@@ -46,7 +87,7 @@ final class WorkspaceController {
         onUpdate?(.layout)
     }
 
-    private func makeLive(_ pane: Pane) -> LivePane {
+    private func makeLive(_ pane: Pane, popup: WKWebViewConfiguration? = nil) -> LivePane {
         let id = pane.id
         let open: (URL) -> Void = { [weak self] url in
             guard let self, self.session.tab?.root.panes.contains(where: { $0.id == id }) == true else { return }
@@ -54,7 +95,26 @@ final class WorkspaceController {
         }
         switch pane.content {
         case let .browser(url):
-            let browser = BrowserSession(url: url)
+            let context = context(for: profile)
+            let browser = BrowserSession(url: url, context: context, popup: popup)
+            browser.onPopup = { [weak self] config in
+                guard let self, self.session.tab?.root.panes.contains(where: { $0.id == id }) == true else { return nil }
+                let opener = self.session.tab?.id
+                let tab = Tab(.browser(nil))
+                self.session.workspace.insert(tab)
+                let instance = self.makeLive(tab.current, popup: config)
+                if case .browser(let child) = instance { child.openerTabID = opener }
+                self.live[tab.focus] = instance
+                self.showSelection()
+                return instance.view as? WKWebView
+            }
+            browser.onClosePopup = { [weak self] in
+                DispatchQueue.main.async { self?.closePane(id, confirm: false) }
+            }
+            browser.onDownload = { [weak self] in self?.onDownload?() }
+            browser.onVisit = { [weak self] url in
+                self?.library.add(url, kind: .history, in: context.profile)
+            }
             browser.onOpen = open
             browser.onChange = { [weak self, weak browser] in
                 guard let self, let browser else { return }
@@ -155,7 +215,7 @@ final class WorkspaceController {
             removeTab(group, tab)
         } else {
             release(id)
-            showSelection()
+            if session.tab?.id == session.workspaces[group].tabs[tab].id { showSelection() }
         }
     }
 
@@ -169,15 +229,33 @@ final class WorkspaceController {
     }
 
     private func removeTab(_ group: Int, _ index: Int) {
+        let wasSelected = session.tab?.id == session.workspaces[group].tabs[index].id
         let tab = session.workspaces[group].remove(at: index)
-        closed.append((session.workspaces[group].id, index, tab))
-        if closed.count > 20 { closed.removeFirst() }
+        let workspace = session.workspaces[group]
+        let wasPopup: Bool
+        if case .browser(let browser) = live[tab.focus] {
+            wasPopup = browser.isPopup
+            if wasSelected, let opener = browser.openerTabID, workspace.tabs.contains(where: { $0.id == opener }) {
+                session.workspaces[group].selection = opener
+            }
+        } else { wasPopup = false }
         tab.root.panes.forEach { release($0.id) }
-        showSelection()
+        if session.profile(for: workspace).isPrivate {
+            if workspace.tabs.isEmpty {
+                session.workspaces.remove(at: group)
+                contexts.removeValue(forKey: BrowserProfile.ephemeral.id)?.downloads.cancelAll()
+                if session.workspaces.isEmpty { session = Session() }
+                if session.selectedWorkspace == workspace.id { session.selectedWorkspace = session.workspaces[0].id }
+            }
+        } else if !wasPopup {
+            let item = ClosedTab(workspace: workspace.id, index: index, tab: tab)
+            session.closedTabs = Array(((session.closedTabs ?? []) + [item]).suffix(20))
+        }
+        if wasSelected { showSelection() }
     }
 
     func reopen() {
-        guard let last = closed.popLast() else { return }
+        guard let last = session.closedTabs?.popLast() else { return }
         session.selectedWorkspace = last.workspace
         session.workspace.insert(last.tab, at: last.index)
         showSelection()
@@ -210,8 +288,9 @@ final class WorkspaceController {
         session.workspaces[index].expanded.toggle()
     }
 
-    func addWorkspace(_ name: String) {
-        var group = Workspace(name: name)
+    func addWorkspace(_ name: String, using chosen: BrowserProfile? = nil) {
+        let target = chosen ?? (profile.isPrivate ? .standard : profile)
+        var group = Workspace(name: name, profileID: target.id)
         group.insert(Tab(.browser(nil)))
         session.workspaces.append(group)
         select(group.id)
@@ -242,8 +321,11 @@ final class WorkspaceController {
         }
     }
 
+    var hasActiveDownloads: Bool { contexts.values.contains { $0.downloads.hasActive } }
+
     func shutdown() {
         saveTask?.cancel()
+        for context in contexts.values { context.downloads.cancelAll() }
         do { try store?.flush(session) } catch { onSaveError?(error) }
         for id in Array(live.keys) { release(id) }
     }

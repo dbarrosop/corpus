@@ -44,7 +44,9 @@ final class WorkspaceWindow: NSWindow {
 @MainActor
 final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     let model: WorkspaceController
-    private let workspace: WorkspaceView
+    let workspace: WorkspaceView
+    var libraryPanel: NSPanel?
+    var sourcePanel: NSPanel?
     private let navigation: NavigationToolbar
     private var acceptedClose = false
     private var reportedError = false
@@ -65,6 +67,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.center()
         navigation.attach(to: window)
+        navigation.onBookmark = { [weak self] in self?.toggleBookmark() }
+        navigation.openLibrary = { [weak self] section in self?.showLibrary(section) }
+        model.onDownload = { [weak self] in self?.showLibrary(.downloads, focus: false) }
         window.onPane = { [weak model] in model?.focus($0) }
         window.onCycle = { [weak model] in model?.cycle($0) }
         model.onUpdate = { [weak self] in self?.update($0) }
@@ -81,6 +86,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     private func update(_ change: WorkspaceController.Update) {
         guard let window else { return }
+        if change == .focus || change == .layout {
+            workspace.findBar.dismiss()
+            sourcePanel?.close()
+            sourcePanel = nil
+        }
         switch change {
         case .layout:
             window.makeFirstResponder(nil)
@@ -96,8 +106,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         navigation.update(forceAddress: change == .focus || change == .layout)
         let title = model.session.tab.map(model.title(for:)) ?? model.session.workspace.name
         window.title = title
-        if change == .layout, model.browser?.address == "" { navigation.focusAddress() }
+        if change == .layout, model.browser?.address == "", model.browser?.isPopup == false { navigation.focusAddress() }
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { navigation.update() }
+    func windowDidResignKey(_ notification: Notification) { navigation.dismissSuggestions() }
+    func windowWillStartLiveResize(_ notification: Notification) { navigation.dismissSuggestions() }
 
     func windowDidChangeScreen(_ notification: Notification) {
         for pane in model.session.tab?.root.panes ?? [] {
@@ -105,12 +119,28 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    func windowWillClose(_ notification: Notification) {
+        navigation.dismissSuggestions()
+        libraryPanel?.close()
+        sourcePanel?.close()
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        acceptedClose = model.confirmClose()
+        acceptedClose = confirmQuit()
         return acceptedClose
     }
 
-    func shouldTerminate() -> Bool { acceptedClose || model.confirmClose() }
+    func shouldTerminate() -> Bool { acceptedClose || confirmQuit() }
+
+    private func confirmQuit() -> Bool {
+        guard model.confirmClose() else { return false }
+        if !model.hasActiveDownloads { return true }
+        let alert = NSAlert()
+        alert.messageText = "Cancel active downloads and quit?"
+        alert.addButton(withTitle: "Keep Downloading")
+        alert.addButton(withTitle: "Quit")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
 
     private func report(_ error: Error) {
         guard !reportedError else { return }

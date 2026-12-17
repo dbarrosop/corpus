@@ -5,6 +5,50 @@ import XCTest
 
 final class WorkspaceTests: XCTestCase {
     @MainActor
+    func testLibraryAndFindCommands() async throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer {
+            controller.sourcePanel?.close()
+            controller.libraryPanel?.close()
+            window.orderOut(nil)
+            model.shutdown()
+        }
+
+        let browser = try XCTUnwrap(model.browser)
+        browser.webView.loadHTMLString("<title>Page</title><p>Live document</p>", baseURL: nil)
+        for _ in 0..<100 where browser.webView.title != "Page" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let menu = controller.makeMenu()
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                   timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                   characters: "f", charactersIgnoringModifiers: "f",
+                                                   isARepeat: false, keyCode: 3))
+        XCTAssertTrue(menu.performKeyEquivalent(with: event))
+        XCTAssertFalse(controller.workspace.findBar.isHidden)
+        XCTAssertTrue(window.firstResponder is NSTextView)
+        model.newBrowser()
+        XCTAssertTrue(controller.workspace.findBar.isHidden)
+        model.cycle(-1)
+        controller.showDOM()
+        for _ in 0..<100 where controller.sourcePanel == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let scroll = try XCTUnwrap(controller.sourcePanel?.contentView as? NSScrollView)
+        let source = try XCTUnwrap(scroll.documentView as? NSTextView)
+        XCTAssertTrue(source.string.contains("<p>Live document</p>"))
+        XCTAssertFalse(source.isEditable)
+        for section in LibrarySection.allCases {
+            controller.showLibrary(section)
+            let panel = try XCTUnwrap(controller.libraryPanel)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertTrue(panel.isVisible)
+        }
+    }
+
+    @MainActor
     func testSwitchPreservesMixedLayout() async throws {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)

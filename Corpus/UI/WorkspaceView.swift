@@ -3,6 +3,7 @@ import SwiftUI
 
 final class WorkspaceView: NSView {
     let canvas = PaneCanvas()
+    let findBar = FindBar(frame: NSRect(x: 0, y: 0, width: 480, height: 36))
     private let sidebar = NSVisualEffectView()
     private let divider = ResizeHandle(sideBySide: true)
     private let model: WorkspaceController
@@ -19,6 +20,7 @@ final class WorkspaceView: NSView {
         sidebar.addSubview(host)
         addSubview(sidebar)
         addSubview(canvas)
+        addSubview(findBar)
         addSubview(divider)
         divider.drag = { [weak self] point in
             guard let self else { return }
@@ -37,6 +39,9 @@ final class WorkspaceView: NSView {
         divider.isHidden = hidden
         sidebar.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
         divider.frame = NSRect(x: width - 2, y: 0, width: 7, height: bounds.height)
-        canvas.frame = NSRect(x: width + 5, y: 5, width: max(0, bounds.width - width - 10), height: max(0, bounds.height - 10))
+        let inset = findBar.isHidden ? 0.0 : 36.0
+        let available = max(0, bounds.width - width - 10)
+        findBar.frame = NSRect(x: width + 5, y: bounds.height - 36, width: available, height: 36)
+        canvas.frame = NSRect(x: width + 5, y: 5, width: available, height: max(0, bounds.height - inset - 10))
     }
 }

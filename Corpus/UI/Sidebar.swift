@@ -31,6 +31,24 @@ struct Sidebar: View {
             }
 
             Divider()
+            Menu {
+                ForEach(model.session.profiles) { profile in
+                    Button(profile.name) { model.activateProfile(profile) }
+                }
+                Divider()
+                Button("Private Browsing") { model.activateProfile(.ephemeral) }
+                Button("New Profile…") {
+                    if let name = NamePrompt.ask("New Browser Profile", value: "", accept: "Create"), !name.isEmpty {
+                        model.createProfile(name)
+                    }
+                }
+            } label: {
+                Label(model.profile.name, systemImage: model.profile.isPrivate ? "eye.slash" : "person.crop.circle")
+                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .menuStyle(.borderlessButton)
+            .padding(.horizontal, 12).padding(.top, 12)
+            .help("Switch Browser Profile")
             Button {
                 if let name = NamePrompt.ask("New Workspace", value: "", accept: "Create"), !name.isEmpty {
                     model.addWorkspace(name)
@@ -77,6 +95,7 @@ struct Sidebar: View {
         .padding(.horizontal, 6)
         .padding(.top, 6)
         .contextMenu {
+            Text("Profile: " + model.session.profile(for: group).name)
             Button("Rename Workspace…") {
                 if let name = NamePrompt.ask("Rename Workspace", value: group.name), !name.isEmpty {
                     model.renameWorkspace(group.id, name: name)

@@ -10,7 +10,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var model: WorkspaceController
         do {
             let store = try SessionStore.open()
-            model = WorkspaceController(session: try store.load(), store: store)
+            let startup = try store.begin()
+            var session = startup.session
+            if startup.needsRecovery {
+                let alert = NSAlert()
+                alert.messageText = "Recover your last Corpus session?"
+                alert.informativeText = "Corpus did not shut down cleanly or recovered an earlier snapshot. Start with a blank tab to keep the previous tabs without loading them yet."
+                alert.addButton(withTitle: "Restore")
+                alert.addButton(withTitle: "Start with Blank Tab")
+                if alert.runModal() == .alertSecondButtonReturn { session.workspace.insert(Tab(.browser(nil))) }
+            }
+            model = WorkspaceController(session: session, store: store)
+            try model.library.load()
         } catch {
             let alert = NSAlert(error: error)
             alert.messageText = "Session unavailable. Changes will not be saved."

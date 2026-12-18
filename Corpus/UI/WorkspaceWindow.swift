@@ -4,7 +4,7 @@ import WebKit
 final class WorkspaceWindow: NSWindow {
     var onPane: ((UUID) -> Void)?
     var onCycle: ((Int) -> Void)?
-    var onInput: ((UUID) -> Void)?
+    var onInput: ((UUID, NSEvent) -> Void)?
     var onPalette: (() -> Void)?
     private(set) weak var pageEscape: NSEvent?
     private weak var shortcutPage: WKWebView?
@@ -18,13 +18,13 @@ final class WorkspaceWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             shortcutPage = nil
-            trackPane(contentView?.hitTest(event.locationInWindow), input: true)
+            trackPane(contentView?.hitTest(event.locationInWindow), input: event)
         } else if event.type == .keyDown,
                   !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v" {
             // WebKit can use a child view as first responder. Record input
             // without re-selecting the pane on every character.
             shortcutPage = nil
-            trackPane(firstResponder as? NSView, input: true, focus: false)
+            trackPane(firstResponder as? NSView, input: event, focus: false)
         }
         super.sendEvent(event)
     }
@@ -35,11 +35,11 @@ final class WorkspaceWindow: NSWindow {
         return changed
     }
 
-    private func trackPane(_ view: NSView?, input: Bool = false, focus: Bool = true) {
+    private func trackPane(_ view: NSView?, input: NSEvent? = nil, focus: Bool = true) {
         var current = view
         while let child = current {
             if let frame = child as? PaneFrame {
-                if input { onInput?(frame.id) }
+                if let input { onInput?(frame.id, input) }
                 if focus { onPane?(frame.id) }
                 break
             }
@@ -143,9 +143,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         }
         model.onDownload = { [weak self] in self?.showLibrary(.downloads, focus: false) }
         window.onPane = { [weak model] in model?.focus($0) }
-        window.onInput = { [weak model] id in
-            if case .browser(let browser) = model?.live[id] { browser.receivedInput = true }
-            else { model?.acknowledgeAlert(id) }
+        window.onInput = { [weak model] id, event in
+            if case .browser(let browser) = model?.live[id] {
+                browser.receivedInput = true
+                browser.appLinks.recordInput(event)
+            } else { model?.acknowledgeAlert(id) }
         }
         window.onCycle = { [weak model] in model?.cycle($0) }
         window.onPalette = { [weak self] in self?.showPalette() }

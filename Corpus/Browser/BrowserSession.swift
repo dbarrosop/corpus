@@ -5,6 +5,7 @@ import WebKit
 final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     let context: BrowserContext
+    let appLinks = AppLinks()
     weak var network: NetworkRecorder?
     var onVisit: ((URL) -> Void)?
     var onNavigation: (() -> Void)?
@@ -112,6 +113,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func close() {
+        appLinks.reset()
         network?.close()
         context.extensions?.closed(webView)
         observations.removeAll()
@@ -151,7 +153,10 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
             let internalFrame = ["about", "data", "blob"].contains(url.scheme?.lowercased() ?? "")
             return url.isWebAddress || internalFrame ? .allow : .cancel
         }
-        guard url.isWebAddress || url.absoluteString == "about:blank" else { return .cancel }
+        guard url.isWebAddress || url.absoluteString == "about:blank" else {
+            appLinks.request(url, action: action, in: webView)
+            return .cancel
+        }
         if action.navigationType == .linkActivated,
            action.modifierFlags.contains(.command) || action.buttonNumber == 2 {
             if url.isWebAddress {
@@ -192,8 +197,11 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard action.targetFrame == nil, webView.window != nil,
-              let url = action.request.url, url.isWebAddress || url.absoluteString == "about:blank" else { return nil }
+        guard action.targetFrame == nil, webView.window != nil, let url = action.request.url else { return nil }
+        guard url.isWebAddress || url.absoluteString == "about:blank" else {
+            appLinks.request(url, action: action, in: webView)
+            return nil
+        }
         // Returning a new view with WebKit's exact configuration preserves
         // opener/postMessage, form POST data and the profile's cookie store.
         return onPopup?(configuration)
@@ -213,6 +221,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         receivedInput = false
+        appLinks.reset()
         network?.committed()
         requestedURL = webView.url
         onChange?()

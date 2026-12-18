@@ -14,6 +14,22 @@ final class AddressTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAppLinksDoNotBypassWebOrLocalURLRestrictions() throws {
+        let callback = try XCTUnwrap(URL(string: "claude://oauth/callback?code=example#state"))
+        XCTAssertEqual(AppLinks.appScheme(for: callback), "claude")
+        XCTAssertNil(callback.restorationAddress)
+        XCTAssertNil(Address.webURL(callback.absoluteString))
+        XCTAssertNil(Address.resolve(callback.absoluteString))
+        for value in ["https://example.org", "http://user:pass@example.org", "https:invalid",
+                      "FiLe:///tmp/test", "javascript:alert(1)", "data:text/html,test", "about:blank",
+                      "blob:https://example.org/id", "webkit-extension://id/page", "applewebdata://id",
+                      "smb://host/share", "ssh://example.org", "x-apple.systempreferences:privacy",
+                      "claude://user:pass@host", "/relative"] {
+            XCTAssertNil(AppLinks.appScheme(for: try XCTUnwrap(URL(string: value))), value)
+        }
+    }
+
     func testAddresses() {
         XCTAssertEqual(Address.resolve(" localhost:3000/api ")?.absoluteString, "http://localhost:3000/api")
         XCTAssertEqual(Address.resolve("[::1]:8080")?.scheme, "http")

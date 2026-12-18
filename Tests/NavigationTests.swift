@@ -633,6 +633,86 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testAppLinkButtonAndNewWindowLinkRequireConfirmation() async throws {
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer {
+            if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
+            window.orderOut(nil)
+            model.shutdown()
+        }
+        let browser = try XCTUnwrap(model.browser)
+        let view = browser.webView
+        let page = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/signin"))
+        let callback = try XCTUnwrap(URL(string: "claude://oauth/callback?code=example%2Bcode&state=123#done"))
+        let app = URL(fileURLWithPath: "/Applications/Fixture.app")
+        var lookups: [String] = []
+        var opened: [URL] = []
+        browser.appLinks.applicationForURL = { url in
+            lookups.append(url.absoluteString)
+            return app
+        }
+        browser.appLinks.open = { url, application in
+            XCTAssertEqual(application, app)
+            opened.append(url)
+        }
+        browser.load(page)
+        try await waitFor(view, path: "/signin")
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<button>Open Claude</button>';
+            const button = document.querySelector('button');
+            button.onclick = () => { location.href = '\(callback.absoluteString)' };
+            button.click();
+            """)
+        // A scripted click alone must not trigger even the app lookup.
+        _ = try await view.evaluateJavaScript("document.readyState")
+        XCTAssertTrue(lookups.isEmpty)
+        XCTAssertNil(window.attachedSheet)
+
+        // Use Return so the real WebKit control activates even when the hosted
+        // test window isn't frontmost and would swallow the first mouse click.
+        func activateAndRespond(_ response: NSApplication.ModalResponse, line: UInt = #line) async throws {
+            XCTAssertTrue(window.makeFirstResponder(view))
+            _ = try await view.evaluateJavaScript("document.querySelector('button, a').focus()")
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let key = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+                window.sendEvent(key)
+            }
+            for _ in 0..<100 where window.attachedSheet == nil {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let sheet = try XCTUnwrap(window.attachedSheet, line: line)
+            XCTAssertTrue(opened.isEmpty)
+            window.endSheet(sheet, returnCode: response)
+            for _ in 0..<100 where window.attachedSheet != nil {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
+        try await activateAndRespond(.alertFirstButtonReturn)
+        XCTAssertTrue(opened.isEmpty)
+        _ = try await view.evaluateJavaScript("""
+            document.body.innerHTML = '<a target="_blank">Open Claude</a>';
+            document.querySelector('a').href = '\(callback.absoluteString)';
+            """)
+        try await activateAndRespond(.alertSecondButtonReturn)
+        for _ in 0..<100 where opened.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(lookups, ["claude://", "claude://"])
+        XCTAssertEqual(opened, [callback])
+        XCTAssertEqual(view.url, page)
+        XCTAssertEqual(model.session.workspace.tabs.count, 1)
+        XCTAssertEqual(model.session.tab?.current.content, .browser(page))
+        XCTAssertEqual(model.library.entries(.history, in: model.profile).map(\.url), [page])
+    }
+
+    @MainActor
     func testMediaDelegatesAndAuthenticationSheet() async throws {
         let (listener, port) = try await startServer()
         defer { listener.cancel() }

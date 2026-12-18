@@ -1,10 +1,30 @@
 import AppKit
 
-struct PaletteItem {
+// NSOutlineView identifies nodes by reference, including workspaces with the same name.
+final class PaletteItem: NSObject {
+    enum Kind { case workspace, tab(PaletteItem), command }
+
+    let kind: Kind
     let title: String
     let detail: String
     let symbol: String
+    let current: Bool
     let run: @MainActor () -> Void
+
+    init(_ kind: Kind, title: String, detail: String, symbol: String, current: Bool = false,
+         run: @escaping @MainActor () -> Void) {
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.symbol = symbol
+        self.current = current
+        self.run = run
+    }
+
+    var parent: PaletteItem? {
+        if case .tab(let workspace) = kind { return workspace }
+        return nil
+    }
 
     static func matches(_ items: [PaletteItem], query: String) -> [PaletteItem] {
         let terms = query.lowercased().split(whereSeparator: \.isWhitespace)
@@ -13,7 +33,12 @@ struct PaletteItem {
         var others: [PaletteItem] = []
         for item in items {
             let title = item.title.lowercased()
-            let text = title + " " + item.detail.lowercased()
+            let context = switch item.kind {
+            case .workspace: "workspace"
+            case .tab(let workspace): workspace.title
+            case .command: ""
+            }
+            let text = title + " " + item.detail.lowercased() + " " + context.lowercased()
             guard terms.allSatisfy({ text.contains($0) }) else { continue }
             if title.hasPrefix(terms[0]) { prefixes.append(item) }
             else { others.append(item) }
@@ -29,18 +54,20 @@ extension WorkspaceWindowController {
             let profile = model.session.profile(for: group)
             guard profile.isPrivate == model.profile.isPrivate else { continue }
             let workspaceID = group.id
-            items.append(PaletteItem(title: group.name, detail: "Workspace · " + profile.name, symbol: "folder") {
+            let workspace = PaletteItem(.workspace, title: group.name, detail: profile.name, symbol: "folder.fill") {
                 [weak model] in model?.select(workspaceID)
-            })
+            }
+            items.append(workspace)
             for tab in group.tabs {
                 let id = tab.id
                 let hosts = tab.root.panes.compactMap { pane -> String? in
                     if case .browser(let url) = pane.content { return url?.host }
                     return nil
                 }
-                let detail = ([group.name] + hosts).joined(separator: " · ")
-                items.append(PaletteItem(title: model.title(for: tab), detail: detail,
-                                         symbol: tab.current.content.isBrowser ? "globe" : "terminal") {
+                let symbol = tab.isSplit ? "rectangle.split.2x1" : tab.current.content.isBrowser ? "globe" : "terminal"
+                let current = model.session.selectedWorkspace == workspaceID && group.selection == id
+                items.append(PaletteItem(.tab(workspace), title: model.title(for: tab),
+                                         detail: hosts.joined(separator: " · "), symbol: symbol, current: current) {
                     [weak model] in model?.select(workspaceID, tab: id)
                 })
             }
@@ -51,7 +78,7 @@ extension WorkspaceWindowController {
             for item in section.items where item.target === self {
                 guard let action = item.action, action != #selector(showPalette),
                       !item.title.hasPrefix("Select Tab "), validateMenuItem(item) else { continue }
-                items.append(PaletteItem(title: item.title, detail: section.title, symbol: "command") {
+                items.append(PaletteItem(.command, title: item.title, detail: section.title, symbol: "command") {
                     [weak self] in
                     guard let self, self.validateMenuItem(item) else { return }
                     NSApp.sendAction(action, to: self, from: item)
@@ -69,16 +96,17 @@ extension WorkspaceWindowController {
     }
 }
 
-final class CommandPalette: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+final class CommandPalette: NSPanel, NSTextFieldDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSWindowDelegate {
     private let input = NSTextField()
-    private let table = NSTableView()
+    private let table = NSOutlineView()
     private let empty = NSTextField(labelWithString: "No matches")
     private var items: [PaletteItem] = []
-    private var matches: [PaletteItem] = []
+    private var roots: [PaletteItem] = []
+    private var children: [PaletteItem: [PaletteItem]] = [:]
     private weak var ownerWindow: NSWindow?
 
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 580, height: 380),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 620, height: 420),
                    styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         titleVisibility = .hidden
@@ -91,35 +119,53 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         background.material = .popover
         background.state = .active
         contentView = background
+        let search = NSImageView()
+        search.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        search.symbolConfiguration = .init(pointSize: 16, weight: .medium)
+        search.contentTintColor = .secondaryLabelColor
+        search.frame = NSRect(x: 18, y: 382, width: 22, height: 22)
+        background.addSubview(search)
         input.placeholderString = "Search tabs, workspaces and commands"
-        input.bezelStyle = .roundedBezel
+        input.isBezeled = false
+        input.drawsBackground = false
+        input.focusRingType = .none
         input.usesSingleLineMode = true
         input.font = .systemFont(ofSize: 17)
         input.delegate = self
         input.target = self
         input.action = #selector(choose)
         input.setAccessibilityLabel("Command palette")
-        input.frame = NSRect(x: 12, y: 330, width: 556, height: 36)
+        input.frame = NSRect(x: 48, y: 381, width: 556, height: 23)
         background.addSubview(input)
-        let scroll = NSScrollView(frame: NSRect(x: 8, y: 8, width: 564, height: 312))
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.frame = NSRect(x: 0, y: 366, width: 620, height: 1)
+        background.addSubview(separator)
+
+        let scroll = NSScrollView(frame: NSRect(x: 8, y: 8, width: 604, height: 350))
         scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         let column = NSTableColumn(identifier: .init("Match"))
         column.width = scroll.contentSize.width
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
+        table.outlineTableColumn = column
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.headerView = nil
-        table.rowHeight = 32
-        table.style = .sourceList
+        table.style = .inset
+        table.indentationPerLevel = 24
+        table.rowHeight = 34
+        table.intercellSpacing = .zero
         table.backgroundColor = .clear
+        table.refusesFirstResponder = true
         table.delegate = self
         table.dataSource = self
         table.target = self
         table.action = #selector(choose)
         scroll.documentView = table
         background.addSubview(scroll)
-        empty.frame = NSRect(x: 24, y: 275, width: 520, height: 24)
+        empty.frame = NSRect(x: 24, y: 315, width: 560, height: 24)
         empty.textColor = .secondaryLabelColor
         background.addSubview(empty)
     }
@@ -137,35 +183,67 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     }
 
     private func filter() {
-        matches = PaletteItem.matches(items, query: input.stringValue)
+        let matches = PaletteItem.matches(items, query: input.stringValue)
+        roots.removeAll()
+        children.removeAll()
+        // Keep a matching tab under its workspace even when the workspace
+        // itself didn't match. Return should still open the best actual hit.
+        for item in matches {
+            let root = item.parent ?? item
+            if children[root] == nil {
+                roots.append(root)
+                children[root] = []
+            }
+            if item !== root { children[root]?.append(item) }
+        }
         empty.isHidden = !matches.isEmpty
         table.reloadData()
-        if !matches.isEmpty { select(0) }
+        table.expandItem(nil, expandChildren: true)
+        if let first = matches.first {
+            table.scrollRowToVisible(0)
+            select(table.row(forItem: first))
+        }
+    }
+
+    private var selectedItem: PaletteItem? {
+        table.selectedRow < 0 ? nil : table.item(atRow: table.selectedRow) as? PaletteItem
     }
 
     private func select(_ row: Int) {
+        guard row >= 0 else { return }
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         table.scrollRowToVisible(row)
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { matches.count }
+    private func rows(under item: Any?) -> [PaletteItem] {
+        guard let item = item as? PaletteItem else { return roots }
+        return children[item] ?? []
+    }
 
-    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        let item = matches[row]
-        let image = NSImageView(image: NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil) ?? NSImage())
-        image.contentTintColor = .secondaryLabelColor
-        let title = NSTextField(labelWithString: item.title)
-        title.lineBreakMode = .byTruncatingTail
-        let detail = NSTextField(labelWithString: item.detail)
-        detail.font = .systemFont(ofSize: 11)
-        detail.textColor = .secondaryLabelColor
-        detail.lineBreakMode = .byTruncatingTail
-        detail.widthAnchor.constraint(lessThanOrEqualToConstant: 205).isActive = true
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let stack = NSStackView(views: [image, title, spacer, detail])
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        return stack
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        rows(under: item).count
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        rows(under: item)[index]
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        !rows(under: item).isEmpty
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let item = item as? PaletteItem else { return nil }
+        let cell = outlineView.makeView(withIdentifier: PaletteCell.id, owner: self) as? PaletteCell ?? PaletteCell()
+        cell.configure(item, count: children[item]?.count ?? 0)
+        return cell
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        guard let item = item as? PaletteItem else { return nil }
+        let row = PaletteRow()
+        row.isLastChild = item.parent.map { children[$0]?.last === item }
+        return row
     }
 
     func controlTextDidChange(_ notification: Notification) { filter() }
@@ -174,9 +252,19 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         guard !textView.hasMarkedText() else { return false }
         switch selector {
         case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
-            guard !matches.isEmpty else { return true }
+            let count = table.numberOfRows
+            guard count > 0 else { return true }
             let delta = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
-            select((table.selectedRow + delta + matches.count) % matches.count)
+            select((table.selectedRow + delta + count) % count)
+        case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:)):
+            guard input.stringValue.isEmpty, let item = selectedItem else { return false }
+            if selector == #selector(NSResponder.moveLeft(_:)) {
+                if let parent = item.parent { select(table.row(forItem: parent)) }
+                else { table.collapseItem(item) }
+            } else if let first = children[item]?.first {
+                if table.isItemExpanded(item) { select(table.row(forItem: first)) }
+                else { table.expandItem(item) }
+            }
         case #selector(NSResponder.insertNewline(_:)): choose()
         case #selector(NSResponder.cancelOperation(_:)): dismiss()
         default: return false
@@ -185,8 +273,7 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     }
 
     @objc private func choose() {
-        guard matches.indices.contains(table.selectedRow) else { NSSound.beep(); return }
-        let item = matches[table.selectedRow]
+        guard let item = selectedItem else { NSSound.beep(); return }
         dismiss()
         item.run()
     }
@@ -207,7 +294,106 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     override func orderOut(_ sender: Any?) {
         super.orderOut(sender)
         items = []
-        matches = []
+        roots = []
+        children = [:]
         table.reloadData()
+    }
+}
+
+private final class PaletteCell: NSTableCellView {
+    static let id = NSUserInterfaceItemIdentifier("PaletteCell")
+    private let icon = NSImageView()
+    private let title = NSTextField(labelWithString: "")
+    private let detail = NSTextField(labelWithString: "")
+    private let count = NSTextField(labelWithString: "")
+    private let check = NSImageView()
+
+    init() {
+        super.init(frame: .zero)
+        identifier = Self.id
+        for label in [title, detail] {
+            label.usesSingleLineMode = true
+            label.lineBreakMode = .byTruncatingTail
+        }
+        detail.alignment = .right
+        detail.textColor = .secondaryLabelColor
+        detail.font = .systemFont(ofSize: 11)
+        count.textColor = .secondaryLabelColor
+        count.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        count.alignment = .center
+        check.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Current tab")
+        check.contentTintColor = .controlAccentColor
+        check.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        for view in [icon, title, detail, count, check] { addSubview(view) }
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func configure(_ item: PaletteItem, count tabCount: Int) {
+        let folder = if case .workspace = item.kind { true } else { false }
+        icon.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
+        icon.symbolConfiguration = .init(pointSize: folder ? 14 : 13, weight: .regular)
+        icon.contentTintColor = folder ? .controlAccentColor : .secondaryLabelColor
+        title.stringValue = item.title
+        title.font = .systemFont(ofSize: 13, weight: folder ? .semibold : .regular)
+        detail.stringValue = item.detail
+        count.isHidden = !folder || tabCount == 0
+        count.stringValue = String(tabCount)
+        count.setAccessibilityLabel(tabCount == 1 ? "1 tab" : "\(tabCount) tabs")
+        check.isHidden = !item.current
+        toolTip = item.title
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        func place(_ view: NSView, leading: CGFloat, width: CGFloat, height: CGFloat) {
+            view.frame = NSRect(x: leading, y: floor(bounds.midY - height / 2), width: max(0, width), height: height)
+        }
+        place(icon, leading: 2, width: 18, height: 18)
+        let badgeWidth = max(20, count.intrinsicContentSize.width + 8)
+        let badgeLeft = bounds.width - badgeWidth - 10
+        place(count, leading: badgeLeft, width: badgeWidth, height: count.intrinsicContentSize.height)
+        place(check, leading: badgeLeft, width: badgeWidth, height: 16)
+        let trailing = badgeLeft - 9
+        let width = min(180, ceil(detail.intrinsicContentSize.width) + 4)
+        place(detail, leading: trailing - width, width: width, height: detail.intrinsicContentSize.height)
+        place(title, leading: 28, width: trailing - width - 40, height: title.intrinsicContentSize.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard !count.isHidden else { return }
+        NSColor.labelColor.withAlphaComponent(0.08).setFill()
+        let badge = NSRect(x: count.frame.minX, y: bounds.midY - 8, width: count.frame.width, height: 16)
+        NSBezierPath(roundedRect: badge, xRadius: 6, yRadius: 6).fill()
+    }
+}
+
+private final class PaletteRow: NSTableRowView {
+    var isLastChild: Bool?
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 7, yRadius: 7).fill()
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        // The vertical guide sits below the parent folder, outside the indented cell.
+        guard let last = isLastChild, let cell = view(atColumn: 0) as? NSView else { return }
+        let guide = cell.frame.minX - 13.5
+        let middle = bounds.midY + 0.5
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: guide, y: isFlipped ? bounds.minY : bounds.maxY))
+        if !last {
+            path.line(to: NSPoint(x: guide, y: isFlipped ? bounds.maxY : bounds.minY))
+            path.move(to: NSPoint(x: guide, y: middle))
+        } else {
+            path.appendArc(from: NSPoint(x: guide, y: middle), to: NSPoint(x: guide + 10, y: middle), radius: 4)
+        }
+        path.line(to: NSPoint(x: guide + 10, y: middle))
+        NSColor.labelColor.withAlphaComponent(0.18).setStroke()
+        path.stroke()
     }
 }

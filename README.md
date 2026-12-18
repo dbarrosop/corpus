@@ -23,7 +23,11 @@ make run
 
 Quit Corpus, run `make install`, then open `/Applications/Corpus.app`. In **Corpus → Settings → General → Browsing**, click **Make Default…** and confirm the macOS prompt. Alternatively, choose **Corpus** under **System Settings → Desktop & Dock → Default web browser**. If System Settings was open during the update, quit and reopen it to refresh the list. Installation alone doesn't change your default. To try it first, run `open -a /Applications/Corpus.app https://example.com`.
 
-HTTP and HTTPS links sent by macOS open in new tabs in the **default** workspace of the **current profile**. Corpus reuses the first matching workspace in that profile (case-insensitive) or creates one. Links opened while browsing privately stay private. A link that launches Corpus uses the restored profile without starting the previously selected terminal. Links opened inside Corpus and `corpus open` still use the current workspace.
+Open an HTTP(S) link from macOS, a terminal, bookmarks, history, `corpus open`, or by ⌘-clicking or middle-clicking a web link. If the URL is already open anywhere in the **current profile**, Corpus focuses that tab and pane instead of opening a duplicate. The query and fragment must match. Explicit split requests still create a pane.
+
+New tabs opened by a web page or terminal appear immediately to the right of their opener. If the opener is pinned, the new tab goes just after the pinned group.
+
+New links from macOS open in the first workspace named **default** in the current profile (case-insensitive), creating it if needed. Other links open in the current workspace. Private links stay private. A link that launches Corpus uses the restored profile. If the matching pane shares a split with a dormant terminal, Corpus zooms the browser pane so the shell or SSH session won’t start until you restore the split (⌥⌘Z).
 
 ## Using the prototype
 
@@ -114,10 +118,10 @@ corpus list                         # persistent workspaces
 corpus workspace "Project Alpha"    # select or create by exact name
 corpus project .                    # open the current directory
 corpus terminal . --below           # also accepts --right
-corpus open localhost:3000 --right  # omit the split option for a new tab
+corpus open localhost:3000 --right  # omit --right to reuse an open URL or create a tab
 ```
 
-The client launches Corpus if needed. Project and terminal paths default to the caller’s working directory; browser and terminal requests target the current workspace. Duplicate workspace names are rejected. The app and client exchange bounded JSON over a mode-0600 Unix socket in the macOS user’s private temporary directory and verify peer UIDs. Other processes running as your user can also invoke these actions. There is no TCP port, custom URL scheme, shell command or terminal-input API. Avoid putting secrets in CLI arguments, which may be visible to local processes or saved in shell history.
+The client launches Corpus if needed. Project and terminal paths default to the caller’s working directory; new tabs and splits open in the current workspace. Duplicate workspace names are rejected. The app and client exchange bounded JSON over a mode-0600 Unix socket in the macOS user’s private temporary directory and verify peer UIDs. Other processes running as your user can also invoke these actions. There is no TCP port, custom URL scheme, shell command or terminal-input API. Avoid putting secrets in CLI arguments, which may be visible to local processes or saved in shell history.
 
 ## Terminal and browser integrations
 
@@ -131,7 +135,7 @@ The client launches Corpus if needed. Project and terminal paths default to the 
 - Corpus recognizes simple foreground `ssh [user@]host` logins, including aliases, `-l`, `-p`, `-t` and direct `tmux attach` commands with an optional `-t name`. Other flags and remote commands are skipped, not replayed. Reconnecting uses `/usr/bin/ssh` with your normal configuration, authentication and host-key checks, which may still prompt. Use `~/.ssh/config` aliases for keys and jump hosts. Remote attachment requires `tmux` on the server’s command path.
 - **Drop files into a terminal:** Drag files or folders from Finder onto a terminal pane to insert their shell-escaped paths at the cursor. This doesn't press Return or change the clipboard. Over SSH, it inserts the local paths without uploading anything.
 - **Copy from tmux:** The focused terminal accepts plain-text clipboard writes (OSC 52), including from remote sessions. Enable `set -s set-clipboard on` in tmux to forward copies from nested programs. Try `tmux set-buffer -w -- 'clipboard test'` inside tmux, then paste into a text editor. Ghostty’s `clipboard-write` setting controls OSC 52 writes (`allow` by default, `ask` to confirm or `deny` to block).
-- Use Ghostty’s link gesture to open an HTTP(S) URL in a new tab. **Develop → Open Selected URL Beside Terminal** opens the selected address on the right. **Open Local Server Beside Terminal…** suggests loopback origins with ports from the visible terminal; choose one or type your own. No output is monitored, persisted or automatically opened.
+- Use Ghostty’s link gesture to switch to an open URL or open it in a new tab. **Develop → Open Selected URL Beside Terminal** opens the selected address on the right. **Open Local Server Beside Terminal…** suggests loopback origins with ports from the visible terminal; choose one or type your own. No output is monitored, persisted or automatically opened.
 - ⌥⌘-click a web link to open it beside its source. **Copy Page URL as cURL** copies a shell-quoted GET command for the current address, including any query string. It does not copy headers or cookies, replay a POST or type into a shell.
 - **Terminal alerts:** A bell (BEL) or desktop notification (OSC 9 or OSC 777) reaching Ghostty marks the terminal with an orange bell in the tab strip and sidebar. The mark follows the pane until you focus it or interact with it. For tmux, the program must send the notification via passthrough with `allow-passthrough` enabled, or tmux must forward the bell. Test outside tmux with `printf '\033]9;Ready\007'`.
 - With compatible shell integration, commands lasting at least ten seconds also mark unfocused terminals in both places with a check or an exclamation point. Toggle this separately under **Settings → General**. If Corpus is inactive it requests Dock attention. These are in-app indicators, not macOS banners; no message text is saved.

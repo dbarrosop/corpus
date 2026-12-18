@@ -21,6 +21,19 @@ enum Address {
         return search.url
     }
 
+    // WebKit can canonicalize an origin during navigation. Keep the rest of
+    // the URL intact: queries, fragments and non-root trailing slashes matter.
+    static func linkKey(_ url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return url }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.encodedHost = parts.encodedHost?.lowercased()
+        if (parts.scheme == "http" && parts.port == 80) || (parts.scheme == "https" && parts.port == 443) {
+            parts.port = nil
+        }
+        if parts.percentEncodedPath.isEmpty { parts.path = "/" }
+        return parts.url ?? url
+    }
+
     // Integrations accept destinations, not search terms.
     static func webURL(_ text: String) -> URL? {
         if text.contains("://") {

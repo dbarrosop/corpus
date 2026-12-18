@@ -27,7 +27,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     private let retry = NSButton(title: "Reload Page", target: nil, action: nil)
     private(set) var requestedURL: URL?
 
-    var address: String { (webView.url ?? requestedURL)?.absoluteString ?? "" }
+    var currentURL: URL? { webView.url ?? requestedURL }
+    var address: String { currentURL?.absoluteString ?? "" }
     var title: String {
         if let title = webView.title, !title.isEmpty { return title }
         return webView.url?.host ?? requestedURL?.host ?? "New Tab"

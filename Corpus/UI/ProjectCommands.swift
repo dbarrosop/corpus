@@ -84,7 +84,7 @@ extension WorkspaceWindowController {
             else { model.addWorkspace(name) }
         case "open" where args.count == 1:
             guard let url = Address.webURL(args[0]) else { throw WorkspaceError("Expected an HTTP(S) address.") }
-            model.openPane(.browser(url), beside: split)
+            model.openLink(url, beside: split)
         case "project", "terminal":
             let path = args.first ?? "."
             guard args.count <= 1, !path.isEmpty, !path.hasPrefix("--"), !path.utf8.contains(0) else { throw usage }

@@ -10,7 +10,8 @@ if arguments.isEmpty || ["help", "-h", "--help"].contains(arguments[0]) {
            corpus terminal [FOLDER] [--right | --below]
 
     Opens a workspace by name (creating it if needed), or a tab or split in
-    the current workspace. Project and terminal paths default to the caller's
+    the current workspace. Without a split option, open reuses a matching URL
+    in the current profile. Project and terminal paths default to the caller's
     directory. No shell command arguments are accepted.
     """)
     exit(0)

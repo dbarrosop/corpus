@@ -21,6 +21,10 @@ struct Workspace: Identifiable, Codable, Equatable, Sendable {
         expanded = true
     }
 
+    mutating func insertAfterSelection(_ tab: Tab) {
+        insert(tab, at: selectedIndex.map { $0 + 1 })
+    }
+
     mutating func remove(at index: Int) -> Tab {
         let removed = tabs.remove(at: index)
         if selection == removed.id {

@@ -69,7 +69,7 @@ struct BrowserLibraryView: View {
                     Button {
                         guard entry.profile == model.profile.id else { return }
                         close()
-                        model.newBrowser(entry.url)
+                        model.openLink(entry.url)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(entry.label ?? entry.url.host ?? "Website").lineLimit(1)

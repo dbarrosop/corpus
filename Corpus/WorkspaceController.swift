@@ -183,10 +183,10 @@ final class WorkspaceController {
         }
     }
 
-    func selectPane(_ id: UUID) {
+    func selectPane(_ id: UUID, zoomed: Bool = false) {
         guard let (group, tab) = session.location(of: id) else { return }
         session.workspaces[group].tabs[tab].focus = id
-        select(session.workspaces[group].id, tab: session.workspaces[group].tabs[tab].id)
+        select(session.workspaces[group].id, tab: session.workspaces[group].tabs[tab].id, zoomed: zoomed)
     }
 
     func togglePanes(_ id: UUID) {
@@ -198,10 +198,10 @@ final class WorkspaceController {
 
     // Lazily materialize restored or hibernated panes. Layout changes keep
     // existing native views, and terminals are never memory eviction targets.
-    func showSelection() {
-        zoomed = false
+    func showSelection(zoomed: Bool = false) {
+        self.zoomed = zoomed
         if let focus = session.tab?.focus { terminalAlerts[focus] = nil }
-        for pane in session.tab?.root.panes ?? [] {
+        for pane in visibleTab?.root.panes ?? [] {
             if live[pane.id] == nil { live[pane.id] = makeLive(pane) }
             if case .browser(let browser) = live[pane.id] { browser.lastVisible = .now }
         }
@@ -213,8 +213,10 @@ final class WorkspaceController {
     private func makeLive(_ pane: Pane, popup: WKWebViewConfiguration? = nil) -> LivePane {
         let id = pane.id
         let open: (URL) -> Void = { [weak self] url in
-            guard let self, self.session.tab?.root.panes.contains(where: { $0.id == id }) == true else { return }
-            self.newBrowser(url)
+            guard let self, self.session.tab?.root.pane(id) != nil else { return }
+            if self.focusOpenLink(url) { return }
+            self.session.workspace.insertAfterSelection(Tab(.browser(url)))
+            self.showSelection()
         }
         switch pane.content {
         case let .browser(url):
@@ -223,13 +225,12 @@ final class WorkspaceController {
             let browser = BrowserSession(url: state == nil ? url : nil, context: context, popup: popup)
             browser.webView.pageZoom = Double(settings.pageZoom) / 100
             browser.onPopup = { [weak self] config in
-                guard let self, self.session.tab?.root.panes.contains(where: { $0.id == id }) == true else { return nil }
+                guard let self, let opener = self.session.tab, opener.root.pane(id) != nil else { return nil }
                 if case .browser(let parent) = self.live[id] { parent.openedPopup = true }
-                let opener = self.session.tab?.id
                 let tab = Tab(.browser(nil))
-                self.session.workspace.insert(tab)
+                self.session.workspace.insertAfterSelection(tab)
                 let instance = self.makeLive(tab.current, popup: config)
-                if case .browser(let child) = instance { child.openerTabID = opener }
+                if case .browser(let child) = instance { child.openerTabID = opener.id }
                 self.live[tab.focus] = instance
                 self.showSelection()
                 return instance.view as? WKWebView
@@ -258,7 +259,7 @@ final class WorkspaceController {
             browser.onChange = { [weak self, weak browser] in
                 guard let self, let browser else { return }
                 self.setTitle(browser.title, for: id, persist: browser.webView.title?.isEmpty == false)
-                if let url = browser.webView.url ?? browser.requestedURL, url != lastURL, url.isWebAddress {
+                if let url = browser.currentURL, url != lastURL, url.isWebAddress {
                     lastURL = url
                     self.session.update(id, content: .browser(url))
                 }
@@ -309,13 +310,13 @@ final class WorkspaceController {
         }
     }
 
-    func select(_ workspaceID: UUID, tab tabID: UUID? = nil) {
+    func select(_ workspaceID: UUID, tab tabID: UUID? = nil, zoomed: Bool = false) {
         guard let group = session.workspaces.first(where: { $0.id == workspaceID }),
               tabID == nil || group.tabs.contains(where: { $0.id == tabID }) else { return }
         session.selectedWorkspace = workspaceID
         session.workspace.expanded = true
         session.workspace.selection = tabID ?? group.selection
-        showSelection()
+        showSelection(zoomed: zoomed)
     }
 
     func selectIndex(_ index: Int) {
@@ -344,19 +345,61 @@ final class WorkspaceController {
         openPane(.browser(url))
     }
 
-    // Only links delivered by macOS go here. Don't select the workspace via
-    // select(_:tab:) first: that could start a dormant shell or SSH session.
-    func openExternalLinks(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        let name = "default"
-        if let target = session.profileWorkspaces.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-            session.selectedWorkspace = target.id
-        } else {
-            let group = Workspace(name: name, profileID: profile.id)
-            session.workspaces.append(group)
-            session.selectedWorkspace = group.id
+    func openLink(_ url: URL, beside direction: SplitDirection? = nil) {
+        if direction == nil, focusOpenLink(url) { return }
+        openPane(.browser(url), beside: direction)
+    }
+
+    private func focusOpenLink(_ url: URL) -> Bool {
+        let target = Address.linkKey(url)
+        func matches(_ pane: Pane) -> Bool {
+            guard case .browser(var address) = pane.content else { return false }
+            // Live navigation can get ahead of the coalesced session update.
+            // Restored and hibernated panes only have their session address.
+            if case .browser(let browser) = live[pane.id] {
+                address = browser.currentURL ?? address
+            }
+            return address.map(Address.linkKey) == target
         }
-        for url in urls { newBrowser(url) }
+
+        func focusMatch(in tab: Tab) -> Bool {
+            let panes = tab.root.panes
+            guard let id = matches(tab.current) ? tab.focus : panes.first(where: matches)?.id else { return false }
+            if session.tab?.focus == id, live[id] != nil { return true }
+            // Opening a link must not start a saved shell or SSH connection
+            // alongside it. Restore those panes when the user unzooms.
+            let dormantTerminal = panes.contains { !$0.content.isBrowser && live[$0.id] == nil }
+            selectPane(id, zoomed: dormantTerminal)
+            return true
+        }
+
+        // If duplicates already exist, stay as close to the current pane as possible.
+        if let tab = session.tab, focusMatch(in: tab) { return true }
+        let current = session.workspace
+        let others = session.profileWorkspaces.filter { $0.id != current.id }
+        for group in [current] + others {
+            for tab in group.tabs where tab.id != current.selection {
+                if focusMatch(in: tab) { return true }
+            }
+        }
+        return false
+    }
+
+    // Only links delivered by macOS fall back to the default workspace.
+    func openExternalLinks(_ urls: [URL]) {
+        let name = "default"
+        for url in urls {
+            if focusOpenLink(url) { continue }
+            // Don't show the workspace's previous selection, which may be a terminal.
+            if let target = session.profileWorkspaces.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                session.selectedWorkspace = target.id
+            } else {
+                let group = Workspace(name: name, profileID: profile.id)
+                session.workspaces.append(group)
+                session.selectedWorkspace = group.id
+            }
+            newBrowser(url)
+        }
     }
 
     func newTerminal() {
@@ -430,8 +473,7 @@ final class WorkspaceController {
 
     func toggleZoom() {
         guard hasSplit else { return }
-        zoomed.toggle()
-        onUpdate?(.layout)
+        showSelection(zoomed: !zoomed)
     }
 
     func cyclePane(_ delta: Int) {
@@ -440,8 +482,7 @@ final class WorkspaceController {
         guard let current = panes.firstIndex(where: { $0.id == tab.focus }) else { return }
         let id = panes[(current + delta + panes.count) % panes.count].id
         session.editTab { $0.focus = id }
-        terminalAlerts[id] = nil
-        onUpdate?(.layout)
+        showSelection(zoomed: zoomed)
     }
 
     func detachPane() {

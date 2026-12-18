@@ -100,12 +100,14 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(model.session.workspace, original)
         XCTAssertNotNil(model.browser)
         model.addWorkspace("Default")
+        let link = try XCTUnwrap(URL(string: "https://127.0.0.1:1/path"))
+        model.openLink(link)
         let personal = model.session.workspace
         model.createProfile("Work")
         let project = model.session.workspace
-        let link = try XCTUnwrap(URL(string: "https://127.0.0.1:1/path"))
         delegate.application(NSApp, open: [link])
         let target = model.session.workspace
+        let workBrowser = try XCTUnwrap(model.browser)
         XCTAssertEqual(target.name, "default")
         XCTAssertEqual(target.tabs.count, 1)
         XCTAssertEqual(target.profileID, project.profileID)
@@ -126,9 +128,109 @@ final class NavigationTests: XCTestCase {
         model.select(project.id)
         delegate.application(NSApp, open: [link, link])
         XCTAssertEqual(model.session.selectedWorkspace, target.id)
-        XCTAssertEqual(model.session.workspace.tabs.count, 3)
+        XCTAssertEqual(model.session.workspace.tabs.count, 1)
+        XCTAssertTrue(model.browser === workBrowser)
         XCTAssertTrue(model.session.workspaces.contains(personal))
         XCTAssertTrue(model.session.workspaces.contains(project))
+        XCTAssertTrue(model.session.isValid)
+    }
+
+    @MainActor
+    func testExternalLinkRestoresOnlyMatchingPaneBesideDormantTerminal() throws {
+        let link = try XCTUnwrap(URL(string: "http://127.0.0.1:1/preview"))
+        var session = Session()
+        var project = Workspace(name: "Project", profileID: BrowserProfile.standard.id)
+        var split = Tab(.browser(link))
+        let preview = split.focus
+        split.split(.right, adding: .terminal(directory: "/tmp"))
+        project.insert(split)
+        project.insert(Tab(.terminal(directory: "/tmp")))
+        project.expanded = false
+        session.workspaces.append(project)
+        let model = WorkspaceController(session: session)
+        defer { model.shutdown() }
+
+        model.openExternalLinks([link, link])
+        XCTAssertEqual(model.session.workspaces.count, 2)
+        XCTAssertEqual(model.session.selectedWorkspace, project.id)
+        XCTAssertTrue(model.session.workspace.expanded)
+        XCTAssertEqual(model.session.tab?.id, split.id)
+        XCTAssertEqual(model.session.tab?.focus, preview)
+        XCTAssertEqual(model.session.tab?.root, split.root)
+        XCTAssertEqual(model.browser?.requestedURL, link)
+        XCTAssertTrue(model.zoomed)
+        XCTAssertEqual(model.live.count, 1)
+
+        model.toggleZoom()
+        XCTAssertNotNil(model.live[split.focus])
+        XCTAssertEqual(model.visibleTab?.root, split.root)
+        XCTAssertEqual(model.live.count, 2)
+    }
+
+    @MainActor
+    func testPaneLinksOpenAfterTheirTabWithoutSplittingPinnedGroup() throws {
+        let model = WorkspaceController(session: Session())
+        defer { model.shutdown() }
+        let opener = try XCTUnwrap(model.session.tab?.id)
+        model.newBrowser()
+        let trailing = try XCTUnwrap(model.session.tab?.id)
+        model.selectIndex(0)
+        let link = try XCTUnwrap(URL(string: "http://127.0.0.1:1/first"))
+        model.browser?.onOpen?(link)
+        let child = try XCTUnwrap(model.session.tab?.id)
+        XCTAssertEqual(model.session.workspace.tabs.map(\.id), [opener, child, trailing])
+
+        model.togglePin(opener)
+        model.togglePin(trailing)
+        model.selectIndex(0)
+        model.split(.right, browser: false)
+        let terminal = try XCTUnwrap(model.terminal)
+        terminal.onOpen?(try XCTUnwrap(URL(string: "http://127.0.0.1:1/second")))
+        let second = try XCTUnwrap(model.session.tab?.id)
+        let order = [opener, trailing, second, child]
+        XCTAssertEqual(model.session.workspace.tabs.map(\.id), order)
+        XCTAssertFalse(try XCTUnwrap(model.session.tab).isPinned)
+
+        model.selectIndex(0)
+        terminal.onOpen?(link)
+        XCTAssertEqual(model.session.tab?.id, child)
+        XCTAssertEqual(model.session.workspace.tabs.map(\.id), order)
+        XCTAssertTrue(model.session.isValid)
+    }
+
+    @MainActor
+    func testLinksReuseLiveSplitPaneAndRouteOnlyNewURLsToDefault() async throws {
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        defer { controller.window?.orderOut(nil); model.shutdown() }
+        controller.window?.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        let original = model.session.selectedWorkspace
+        let page = try XCTUnwrap(model.browser)
+        let link = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/doc?q=1#top"))
+        page.load(link)
+        try await waitFor(page.webView, path: "/doc")
+        _ = try await page.webView.evaluateJavaScript("document.body.textContent = 'edited'")
+
+        model.split(.right, browser: true)
+        model.toggleZoom()
+        model.browser?.onOpen?(link)
+        XCTAssertFalse(model.zoomed)
+        XCTAssertTrue(model.browser === page)
+        model.cyclePane(1)
+        model.addWorkspace("Other")
+        let other = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/doc?q=1#end"))
+        model.openExternalLinks([other, link, other, link])
+
+        XCTAssertEqual(model.session.selectedWorkspace, original)
+        XCTAssertTrue(model.browser === page)
+        XCTAssertEqual(model.session.workspace.tabs.count, 1)
+        let target = try XCTUnwrap(model.session.profileWorkspaces.first { $0.name == "default" })
+        XCTAssertEqual(target.tabs.map { $0.current.content }, [.browser(other)])
+        let text = try await page.webView.evaluateJavaScript("document.body.textContent")
+        XCTAssertEqual(text as? String, "edited")
         XCTAssertTrue(model.session.isValid)
     }
 
@@ -352,6 +454,7 @@ final class NavigationTests: XCTestCase {
         for _ in 0..<100 where model.browser === browser { try await Task.sleep(for: .milliseconds(20)) }
         let popup = try XCTUnwrap(model.browser)
         XCTAssertTrue(popup.isPopup)
+        XCTAssertEqual(model.session.workspace.selectedIndex, 1)
         try await waitFor(popup.webView, path: "/popup")
         let hasOpener = try await popup.webView.evaluateJavaScript("!!window.opener")
         XCTAssertEqual(hasOpener as? Bool, true)
@@ -519,7 +622,8 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(released())
         XCTAssertNotNil(terminal.surface)
         XCTAssertNotNil(model.live[pin.focus])
-        model.select(model.session.selectedWorkspace, tab: first.id)
+        model.openLink(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/two")))
+        XCTAssertEqual(model.session.tab?.id, first.id)
         let restored = try XCTUnwrap(model.browser)
         try await waitFor(restored.webView, path: "/two")
         XCTAssertTrue(restored.webView.canGoBack)

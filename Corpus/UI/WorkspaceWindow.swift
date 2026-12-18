@@ -6,6 +6,7 @@ final class WorkspaceWindow: NSWindow {
     var onCycle: ((Int) -> Void)?
     var onInput: ((UUID) -> Void)?
     var onPalette: (() -> Void)?
+    private(set) weak var pageEscape: NSEvent?
     private weak var shortcutPage: WKWebView?
     private var shortcutTime: TimeInterval = 0
 
@@ -62,12 +63,27 @@ final class WorkspaceWindow: NSWindow {
         let elapsed = event.timestamp - shortcutTime
         if shortcutPage === page, elapsed > 0, elapsed <= 2, let onPalette {
             shortcutPage = nil
+            sendEscape(to: page, at: event.timestamp)
             onPalette()
             return true
         }
         shortcutPage = page
         shortcutTime = event.timestamp
         return false
+    }
+
+    private func sendEscape(to page: WKWebView, at timestamp: TimeInterval) {
+        // Send the pair directly to WebKit before the palette takes keyboard focus.
+        func escape(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
+                             timestamp: timestamp, windowNumber: windowNumber, context: nil,
+                             characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                             isARepeat: false, keyCode: 53)
+        }
+        guard let down = escape(.keyDown), let up = escape(.keyUp) else { return }
+        pageEscape = down
+        page.keyDown(with: down)
+        page.keyUp(with: up)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

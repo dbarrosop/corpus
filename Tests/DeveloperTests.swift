@@ -62,15 +62,23 @@ final class DeveloperTests: XCTestCase {
         }
         let page = try XCTUnwrap(model.browser?.webView)
         page.loadHTMLString("""
-            <title>Shortcut</title><input id="search">
+            <title>Shortcut</title><input id="search" hidden>
             <script>
-            window.presses = 0;
+            const search = document.querySelector("input");
+            window.presses = [];
             addEventListener("keydown", event => {
                 if (event.metaKey && event.key === "k") {
                     event.preventDefault();
-                    window.presses++;
-                    document.querySelector("input").focus();
+                    window.presses.push("⌘K");
+                    search.hidden = false;
+                    search.focus();
+                } else if (event.key === "Escape" && !event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey) {
+                    window.presses.push("Escape");
+                    search.hidden = true;
                 }
+            });
+            addEventListener("keyup", event => {
+                if (event.key === "Escape") window.presses.push("Escape up");
             });
             </script>
             """, baseURL: nil)
@@ -84,30 +92,41 @@ final class DeveloperTests: XCTestCase {
             // The hosted app need not be frontmost, so target its window.
             XCTAssertTrue(window.performKeyEquivalent(with: key))
         }
-        func expectPagePresses(_ expected: Int) async throws {
+        func expectPagePresses(_ expected: [String], line: UInt = #line) async throws {
             // WebKit queues keys until the previous one has been acknowledged.
+            var presses: [String]?
             for _ in 0..<100 {
-                let count = try await page.evaluateJavaScript("window.presses") as? Int
-                if count == expected { return }
+                presses = try await page.evaluateJavaScript("window.presses") as? [String]
+                if presses == expected { return }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            XCTFail("Expected \(expected) key events in the page")
+            XCTAssertEqual(presses, expected, line: line)
         }
 
         let start = ProcessInfo.processInfo.systemUptime
         try press(start)
-        try await expectPagePresses(1)
+        try await expectPagePresses(["⌘K"])
         XCTAssertNil(controller.commandPalette)
         try press(start + 0.3, repeatKey: true)
-        try await expectPagePresses(2)
+        try await expectPagePresses(["⌘K", "⌘K"])
         XCTAssertNil(controller.commandPalette)
         try press(start + 2.2)
-        try await expectPagePresses(3)
+        try await expectPagePresses(["⌘K", "⌘K", "⌘K"])
         XCTAssertNil(controller.commandPalette)
         try press(start + 3.8)
-        XCTAssertTrue(controller.commandPalette?.isVisible == true)
-        let afterOverride = try await page.evaluateJavaScript("window.presses") as? Int
-        XCTAssertEqual(afterOverride, 3)
+        try await expectPagePresses(["⌘K", "⌘K", "⌘K", "Escape", "Escape up"])
+        let dismissed = try await page.evaluateJavaScript("document.querySelector('input').hidden") as? Bool
+        XCTAssertEqual(dismissed, true)
+        let palette = try XCTUnwrap(controller.commandPalette)
+        XCTAssertTrue(palette.isVisible)
+
+        // The user's own Escape still dismisses Corpus, even immediately afterwards.
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                    timestamp: start + 3.9, windowNumber: palette.windowNumber, context: nil,
+                                                    characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
+                                                    isARepeat: false, keyCode: 53))
+        palette.sendEvent(escape)
+        XCTAssertFalse(palette.isVisible)
     }
 
     @MainActor

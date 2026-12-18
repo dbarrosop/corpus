@@ -35,7 +35,7 @@ New links from macOS open in the first workspace named **default** in the curren
 | --- | --- |
 | ⌘T / ⌥⌘T | New browser / terminal tab |
 | ⌘L | Focus location; from a terminal, open a browser tab |
-| ⌘K | Search tabs, workspaces and commands. If the page handles ⌘K, press it again within two seconds for Corpus. |
+| ⌘K | Search tabs, workspaces and commands. If the page handles ⌘K, press it again within two seconds to send Escape to the page and open the Corpus palette. |
 | ⌘, | Settings (General, Performance, Profiles and Extensions) |
 | ⌘O | Open project folder |
 | ⌥⌘[ / ⌥⌘] | Focus previous / next pane |

@@ -196,6 +196,13 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         ownerWindow?.makeKeyAndOrderFront(nil)
     }
 
+    override func sendEvent(_ event: NSEvent) {
+        // WebKit can return an unconsumed key down to the new key window.
+        // Ignore only the Escape we sent to the page, never the user's next key.
+        if event === (ownerWindow as? WorkspaceWindow)?.pageEscape { return }
+        super.sendEvent(event)
+    }
+
     func windowDidResignKey(_ notification: Notification) { orderOut(nil) }
     override func orderOut(_ sender: Any?) {
         super.orderOut(sender)

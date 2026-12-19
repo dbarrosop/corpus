@@ -27,7 +27,7 @@ struct SettingsView: View {
                         Toggle("Reattach to tmux sessions on restart", isOn: $settings.restoreTmux)
                         Text("Restores running sessions on the local default tmux server.")
                             .font(.caption).foregroundStyle(.secondary)
-                        Picker("SSH on restart", selection: $settings.sshRestore) {
+                        Picker("SSH on restart or disconnect", selection: $settings.sshRestore) {
                             Text("Off").tag(SSHRestoreMode.off)
                             Text("Ask before connecting").tag(SSHRestoreMode.ask)
                             Text("Reconnect automatically").tag(SSHRestoreMode.automatic)
@@ -35,6 +35,10 @@ struct SettingsView: View {
                         }
                         Text(settings.sshRestore.description)
                             .font(.caption).foregroundStyle(.secondary)
+                        if settings.sshRestore != .off {
+                            Text("After an SSH error, retry when you return to the pane. Normal logouts and private workspaces are excluded.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Section("Browsing") {
                         DefaultBrowserSetting()

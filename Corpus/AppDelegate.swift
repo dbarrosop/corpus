@@ -91,6 +91,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         GhosttyRuntime.shared.setActive(true)
         main?.model.refreshExtensions()
+        if let main, let terminal = main.model.terminal, main.window?.firstResponder === terminal {
+            main.model.retrySSHOnActivation()
+        }
     }
     func applicationDidResignActive(_ notification: Notification) {
         GhosttyRuntime.shared.setActive(false)

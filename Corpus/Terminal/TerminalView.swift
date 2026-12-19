@@ -21,7 +21,10 @@ final class TerminalView: NSView {
 
     private let directory: String
     private(set) var pendingSSH: SSHDestination?
-    private var launchedSSH: SSHDestination?
+    private(set) var launchedSSH: SSHDestination?
+    var sshWatch: SSHExitWatch?
+    // A replacement SSH PTY must never type into or discard an existing shell.
+    var localShell: TerminalView?
     private weak var reconnectView: NSView?
 
     init(directory: String, reattach: TmuxSession? = nil, tmux: Tmux? = nil, ssh: SSHRestoreMode.Startup = .local) {
@@ -50,7 +53,11 @@ final class TerminalView: NSView {
     func resolveSSH(_ choice: SSHReconnectView.Choice) {
         guard var ssh = pendingSSH else { return }
         switch choice {
-        case .local: break
+        case .local:
+            if localShell != nil {
+                onClose?(false)
+                return
+            }
         case .reconnect:
             ssh.tmuxSession = nil
             launchedSSH = ssh
@@ -124,7 +131,8 @@ final class TerminalView: NSView {
 
     var foregroundGroup: pid_t? {
         guard let surface, !ghostty_surface_process_exited(surface) else { return nil }
-        return pid_t(exactly: ghostty_surface_foreground_pid(surface))
+        guard let group = pid_t(exactly: ghostty_surface_foreground_pid(surface)), group > 0 else { return nil }
+        return group
     }
 
     // A reconnect runs ssh directly. Retain its target even if a checkpoint
@@ -136,13 +144,26 @@ final class TerminalView: NSView {
         return foregroundGroup.map(SSHDestination.Source.foreground)
     }
 
+    func takeDisconnectedSSH() -> SSHDestination? {
+        guard let watch = sshWatch, let failed = watch.takeFailure() else { return nil }
+        sshWatch = nil
+        guard failed, watch.shellGroup == nil || watch.shellGroup == foregroundGroup else { return nil }
+        return watch.destination
+    }
+
+    // Continuing to work at the local prompt cancels a pending retry.
+    func noteTerminalInput() {
+        if let watch = sshWatch, watch.shellGroup != nil, foregroundGroup != watch.group { sshWatch = nil }
+    }
+
     var needsConfirmation: Bool {
+        if localShell?.needsConfirmation == true { return true }
         guard let surface else { return false }
         return ghostty_surface_needs_confirm_quit(surface)
     }
 
-    func close() {
-        pendingSSH = nil
+    func unbind() {
+        sshWatch = nil
         onClose = nil
         onNotification = nil
         onCommandFinished = nil
@@ -150,6 +171,13 @@ final class TerminalView: NSView {
         onDirectory = nil
         onOpen = nil
         onFocus = nil
+    }
+
+    func close() {
+        unbind()
+        pendingSSH = nil
+        localShell?.close()
+        localShell = nil
         guard let surface else { return }
         unregisterDraggedTypes()
         self.surface = nil
@@ -285,6 +313,7 @@ final class TerminalView: NSView {
         // The text API treats this explicit user paste as confirmed and
         // applies bracketed paste when the running program has enabled it.
         guard let surface else { return }
+        noteTerminalInput()
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
     }
 

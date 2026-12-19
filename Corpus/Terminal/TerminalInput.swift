@@ -17,6 +17,7 @@ extension NSEvent.ModifierFlags {
 extension TerminalView: @MainActor NSTextInputClient {
     override func keyDown(with event: NSEvent) {
         guard let surface else { return }
+        noteTerminalInput()
         let wasComposing = hasMarkedText()
         let action = event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
         // Let AppKit compose text, but keep control sequences and command
@@ -88,6 +89,7 @@ extension TerminalView: @MainActor NSTextInputClient {
 
     private func sendCommit(_ text: String) {
         guard let surface else { return }
+        noteTerminalInput()
         var key = ghostty_input_key_s()
         key.action = GHOSTTY_ACTION_PRESS
         text.withCString {
@@ -161,6 +163,7 @@ extension TerminalView {
               let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
               window.makeFirstResponder(self), window.firstResponder === self,
               let surface, !ghostty_surface_process_exited(surface) else { return false }
+        noteTerminalInput()
         text.withCString { ghostty_surface_paste_text(surface, $0, UInt(text.utf8.count)) }
         return true
     }

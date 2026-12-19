@@ -23,8 +23,9 @@ final class PaneCanvas: NSView {
         empty.isHidden = tab != nil
         let panes = tab?.root.panes ?? []
         let ids = Set(panes.map(\.id))
-        for id in frames.keys.filter({ !ids.contains($0) }) {
-            live[id]?.setVisible(false)
+        // A reconnect can swap the PTY view while keeping the same pane ID.
+        for id in frames.keys.filter({ !ids.contains($0) || live[$0]?.view.superview !== frames[$0] }) {
+            if !ids.contains(id) { live[id]?.setVisible(false) }
             frames.removeValue(forKey: id)?.removeFromSuperview()
         }
         for pane in panes where frames[pane.id] == nil {

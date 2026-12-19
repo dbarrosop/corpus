@@ -8,7 +8,9 @@ final class SSHTests: XCTestCase {
         var attributes: posix_spawnattr_t?
         guard posix_spawnattr_init(&attributes) == 0 else { return XCTFail() }
         defer { posix_spawnattr_destroy(&attributes) }
-        guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_START_SUSPENDED)) == 0 else { return XCTFail() }
+        let flags = Int16(POSIX_SPAWN_START_SUSPENDED) | Int16(POSIX_SPAWN_SETPGROUP)
+        guard posix_spawnattr_setflags(&attributes, flags) == 0,
+              posix_spawnattr_setpgroup(&attributes, 0) == 0 else { return XCTFail() }
         let arguments: [String] = ["ssh", "-p", "2202", "user@sample.invalid"]
         var argv = arguments.map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
@@ -17,6 +19,10 @@ final class SSHTests: XCTestCase {
         defer { kill(pid, SIGKILL); waitpid(pid, nil, 0) }
         let destination = try XCTUnwrap(SSHDestination.foreground(pid))
         XCTAssertEqual(destination, SSHDestination(destination: "user@sample.invalid", port: 2202))
+        let watch = try XCTUnwrap(SSHExitWatch.observe(group: pid, launched: nil))
+        XCTAssertEqual(watch.destination, destination)
+        XCTAssertEqual(watch.shellGroup, getpgrp())
+        XCTAssertNil(watch.takeFailure())
         XCTAssertNil(SSHDestination.foreground(getpid()))
         XCTAssertEqual(destination.command(), "/usr/bin/env /usr/bin/ssh -p 2202 -- user@sample.invalid")
         XCTAssertEqual(SSHRestoreMode.off.startup(for: destination), .local)
@@ -56,6 +62,128 @@ final class SSHTests: XCTestCase {
         XCTAssertNil(terminal.pendingSSH)
         XCTAssertNotNil(terminal.surface)
         XCTAssertEqual(terminal.sshProcess?.destination, ssh)
+    }
+
+    @MainActor
+    func testLaunchedSSHObservesCommandRatherThanLoginWrapper() async throws {
+        // Use the real Ghostty PTY, with a failing child instead of a network connection.
+        let ssh = SSHDestination(destination: "work", port: 2202, tmuxSession: "build")
+        let command = "/usr/bin/env /bin/sh -c 'sleep 1; exit 255'"
+        let terminal = TerminalView(directory: "/tmp", ssh: .connect(ssh, command: command))
+        defer { terminal.close() }
+        for _ in 0..<100 where terminal.sshWatch == nil {
+            if let group = terminal.foregroundGroup {
+                terminal.sshWatch = SSHExitWatch.observe(group: group, launched: terminal.launchedSSH)
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(terminal.sshWatch)
+        XCTAssertNil(terminal.takeDisconnectedSSH())
+        for _ in 0..<150 where terminal.sshProcess != nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(terminal.takeDisconnectedSSH(), ssh)
+        XCTAssertNil(terminal.takeDisconnectedSSH())
+    }
+
+    // Feed the watcher real kernel exit events without opening a network connection.
+    private func exitedWatch(_ status: Int, shell: pid_t) throws -> SSHExitWatch {
+        let process = Process()
+        let input = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "read line; exit \(status)"]
+        process.standardInput = input
+        try process.run()
+        defer { input.fileHandleForWriting.closeFile(); process.waitUntilExit() }
+        let pid = process.processIdentifier
+        let ssh = SSHDestination(destination: "work", port: 2202, tmuxSession: "build")
+        let watch = try XCTUnwrap(SSHExitWatch(pid: pid, group: pid, shellGroup: shell, destination: ssh))
+        XCTAssertNil(watch.takeFailure())
+        return watch
+    }
+
+    @MainActor
+    private func waitForShell(_ terminal: TerminalView) async throws -> pid_t {
+        // The PTY first has no group, then login's group, before the
+        // interactive shell establishes its own foreground job.
+        for _ in 0..<150 {
+            if let group = terminal.foregroundGroup {
+                var name = [UInt8](repeating: 0, count: 64)
+                let size = proc_name(group, &name, UInt32(name.count))
+                if size > 0, !name.prefix(Int(size)).elementsEqual("login".utf8) { return group }
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw XCTSkip("No interactive job-control shell")
+    }
+
+    @MainActor
+    func testSSHFailureWaitsForPaneActivationAndPreservesShell() async throws {
+        let model = WorkspaceController(session: Session(), tmux: nil)
+        model.settings.sshRestore = .ask
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); model.shutdown() }
+        model.newTerminal()
+        let shell = try XCTUnwrap(model.terminal)
+        let pane = try XCTUnwrap(model.session.tab?.focus)
+        let group = try await waitForShell(shell)
+        let original = try XCTUnwrap(shell.surface)
+        model.split(.right)
+        let sibling = try XCTUnwrap(model.terminal)
+        let failed = try exitedWatch(255, shell: group)
+        shell.sshWatch = failed
+        model.showSelection()
+        await Task.yield()
+        XCTAssertTrue(model.terminal === sibling)
+        XCTAssertTrue(model.live[pane]?.view === shell)
+
+        model.focus(pane)
+        for _ in 0..<50 where model.terminal === shell { try await Task.sleep(for: .milliseconds(10)) }
+        let prompt = try XCTUnwrap(model.terminal)
+        XCTAssertEqual(prompt.pendingSSH, failed.destination)
+        XCTAssertNil(prompt.surface)
+        XCTAssertTrue(prompt.window === window)
+        XCTAssertNil(shell.window)
+        XCTAssertEqual(shell.surface, original)
+        prompt.resolveSSH(.local)
+        XCTAssertTrue(model.terminal === shell)
+        XCTAssertEqual(shell.surface, original)
+        XCTAssertTrue(window.firstResponder === shell)
+        XCTAssertNil(shell.sshWatch)
+        XCTAssertNotNil(sibling.surface)
+    }
+
+    @MainActor
+    func testSSHRetryOnTabReturnSkipsLogoutInputAndOptOut() async throws {
+        let model = WorkspaceController(session: Session(), tmux: nil)
+        defer { model.shutdown() }
+        model.settings.sshRestore = .ask
+        model.newTerminal()
+        let tab = try XCTUnwrap(model.session.tab)
+        let shell = try XCTUnwrap(model.terminal)
+        let group = try await waitForShell(shell)
+        for status in [0, 1] {
+            shell.sshWatch = try exitedWatch(status, shell: group)
+            XCTAssertNil(shell.takeDisconnectedSSH())
+            XCTAssertNil(shell.sshWatch)
+        }
+        shell.sshWatch = try exitedWatch(255, shell: group + 1)
+        XCTAssertNil(shell.takeDisconnectedSSH(), "The original shell must own the TTY again")
+        shell.sshWatch = try exitedWatch(255, shell: group)
+        shell.noteTerminalInput()
+        XCTAssertNil(shell.sshWatch)
+        shell.sshWatch = try exitedWatch(255, shell: group)
+        model.settings.sshRestore = .off
+        XCTAssertNil(shell.sshWatch)
+
+        model.settings.sshRestore = .ask
+        model.newBrowser()
+        shell.sshWatch = try exitedWatch(255, shell: group)
+        model.select(model.session.selectedWorkspace, tab: tab.id)
+        for _ in 0..<50 where model.terminal === shell { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.terminal?.pendingSSH?.tmuxSession, "build")
+        model.closeTab(tab.id)
+        XCTAssertNil(shell.surface)
     }
 
     @MainActor

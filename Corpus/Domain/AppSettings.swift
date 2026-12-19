@@ -43,8 +43,12 @@ final class AppSettings {
     var restoreTmux: Bool {
         didSet { defaults?.set(restoreTmux, forKey: "restoreTmux") }
     }
+    @ObservationIgnored var onSSHRestoreChange: (() -> Void)?
     var sshRestore: SSHRestoreMode {
-        didSet { defaults?.set(sshRestore.rawValue, forKey: "sshRestore") }
+        didSet {
+            defaults?.set(sshRestore.rawValue, forKey: "sshRestore")
+            if oldValue != sshRestore { onSSHRestoreChange?() }
+        }
     }
     var notifyCompletion: Bool {
         didSet { defaults?.set(notifyCompletion, forKey: "notifyCompletion") }

@@ -25,7 +25,8 @@ final class WorkspaceController {
     }
     private var titles: [UUID: String] = [:]
     private var tmuxTitles: [UUID: String] = [:]
-    @ObservationIgnored private var tmuxTitleTask: Task<Void, Never>?
+    @ObservationIgnored private var terminalMonitor: Task<Void, Never>?
+    @ObservationIgnored private var lastFocus: UUID?
     private var terminalAlerts: [UUID: TerminalAlert] = [:]
 
     func alert(for pane: Pane) -> TerminalAlert? { terminalAlerts[pane.id] }
@@ -94,6 +95,14 @@ final class WorkspaceController {
         library = BrowserLibrary(store: store)
         library.onError = { [weak self] in self?.onSaveError?($0) }
         settings.onLimitChange = { [weak self] in self?.configureMemoryPolicy() }
+        settings.onSSHRestoreChange = { [weak self] in
+            guard let self else { return }
+            if self.settings.sshRestore == .off {
+                for terminal in self.regularTerminals.values { terminal.sshWatch = nil }
+            } else {
+                self.monitorTerminals()
+            }
+        }
         configureMemoryPolicy()
         settings.onZoomChange = { [weak self] in
             guard let self else { return }
@@ -205,6 +214,7 @@ final class WorkspaceController {
             if live[pane.id] == nil { live[pane.id] = makeLive(pane) }
             if case .browser(let browser) = live[pane.id] { browser.lastVisible = .now }
         }
+        trackSelection()
         focusExtensions()
         onUpdate?(.layout)
         scheduleHibernation()
@@ -272,27 +282,78 @@ final class WorkspaceController {
             let ssh = profile.isPrivate || saved != nil ? nil : session.sshDestinations?[id.uuidString]
             let terminal = TerminalView(directory: directory, reattach: saved, tmux: tmux,
                                         ssh: settings.sshRestore.startup(for: ssh))
-            if !profile.isPrivate { monitorTmuxTitles() }
-            terminal.onFocus = { [weak self] in self?.focus(id) }
-            terminal.onTitle = { [weak self] title in
-                self?.setTitle(title, for: id)
-                if self?.session.tab?.focus == id { self?.onUpdate?(.status) }
-            }
-            var lastDirectory = directory
-            terminal.onDirectory = { [weak self] path in
-                guard path != lastDirectory, let directory = TerminalView.validDirectory(path) else { return }
-                lastDirectory = directory
-                self?.session.update(id, content: .terminal(directory: directory))
-            }
             terminal.onOpen = open
-            terminal.onNotification = { [weak self] in self?.mark(id, with: .notification) }
-            terminal.onCommandFinished = { [weak self, weak terminal] status, nanoseconds in
-                guard let self, let terminal, self.settings.notifyCompletion, nanoseconds >= 10_000_000_000 else { return }
-                if terminal.window?.isKeyWindow == true, terminal.window?.firstResponder === terminal { return }
-                self.mark(id, with: .command(status))
-            }
-            terminal.onClose = { [weak self] alive in self?.closePane(id, confirm: alive) }
+            bind(terminal, to: id, directory: directory)
             return .terminal(terminal)
+        }
+    }
+
+    private func bind(_ terminal: TerminalView, to id: UUID, directory: String) {
+        if !profile.isPrivate { monitorTerminals() }
+        terminal.onFocus = { [weak self] in self?.focus(id) }
+        terminal.onTitle = { [weak self] title in
+            self?.setTitle(title, for: id)
+            if self?.session.tab?.focus == id { self?.onUpdate?(.status) }
+        }
+        var lastDirectory = directory
+        terminal.onDirectory = { [weak self] path in
+            guard path != lastDirectory, let directory = TerminalView.validDirectory(path) else { return }
+            lastDirectory = directory
+            self?.session.update(id, content: .terminal(directory: directory))
+        }
+        terminal.onNotification = { [weak self] in self?.mark(id, with: .notification) }
+        terminal.onCommandFinished = { [weak self, weak terminal] status, nanoseconds in
+            guard let self, let terminal, self.settings.notifyCompletion, nanoseconds >= 10_000_000_000 else { return }
+            if terminal.window?.isKeyWindow == true, terminal.window?.firstResponder === terminal { return }
+            self.mark(id, with: .command(status))
+        }
+        terminal.onClose = { [weak self, weak terminal] alive in
+            guard let self, let terminal else { return }
+            if !alive, let shell = terminal.localShell, shell.surface != nil {
+                self.replace(terminal, with: shell, in: id)
+            } else {
+                self.closePane(id, confirm: alive)
+            }
+        }
+    }
+
+    private func replace(_ previous: TerminalView, with next: TerminalView, in id: UUID) {
+        guard case let .terminal(directory) = session.pane(id)?.content else { return }
+        next.onOpen = previous.onOpen
+        previous.localShell = nil
+        if next.localShell === previous {
+            previous.setVisible(false)
+            previous.unbind()
+            previous.onClose = { [weak previous] _ in previous?.close() }
+        } else {
+            previous.close()
+        }
+        bind(next, to: id, directory: directory)
+        live[id] = .terminal(next)
+        titles[id] = nil
+        tmuxTitles[id] = nil
+        if session.tab?.root.pane(id) != nil { onUpdate?(.layout) }
+    }
+
+    private func trackSelection() {
+        let focus = session.tab?.focus
+        guard lastFocus != focus else { return }
+        lastFocus = focus
+        retrySSHOnActivation()
+    }
+
+    func retrySSHOnActivation() {
+        guard let terminal, terminal.sshWatch != nil else { return }
+        // Focus may be changing from inside AppKit's responder or mouse
+        // callbacks. Don't replace a view until the gesture has finished.
+        DispatchQueue.main.async { [weak self, weak terminal] in
+            guard let self, let terminal, self.terminal === terminal,
+                  self.settings.sshRestore != .off, !self.profile.isPrivate,
+                  let pane = self.session.tab?.current, case let .terminal(directory) = pane.content,
+                  let ssh = terminal.takeDisconnectedSSH() else { return }
+            let next = TerminalView(directory: directory, ssh: self.settings.sshRestore.startup(for: ssh))
+            next.localShell = terminal.launchedSSH == nil ? terminal : terminal.localShell
+            self.replace(terminal, with: next, in: pane.id)
         }
     }
 
@@ -337,6 +398,7 @@ final class WorkspaceController {
         guard tab.root.panes.contains(where: { $0.id == id }) else { return }
         session.editTab { $0.focus = id }
         terminalAlerts[id] = nil
+        trackSelection()
         focusExtensions()
         onUpdate?(.focus)
     }
@@ -689,17 +751,37 @@ final class WorkspaceController {
         return terminals
     }
 
-    // A client can switch sessions or windows without sending an OSC title.
-    // Keep a single refresh loop independent of saving and restoration.
-    private func monitorTmuxTitles() {
-        guard let tmux, tmuxTitleTask == nil else { return }
-        tmuxTitleTask = Task { [weak self] in
-            defer { self?.tmuxTitleTask = nil }
+    // Share one discovery pass across regular panes. Inspect process arguments
+    // off the UI thread, only for opted-in SSH connections without a watch.
+    private func monitorTerminals() {
+        guard terminalMonitor == nil, tmux != nil || settings.sshRestore != .off else { return }
+        terminalMonitor = Task { [weak self, tmux] in
+            defer { self?.terminalMonitor = nil }
             while let panes = self?.regularTerminals, !panes.isEmpty {
-                let groups = panes.values.compactMap(\.foregroundGroup)
-                let names = await Task.detached(priority: .utility) { tmux.titles(foregroundGroups: groups) }.value
+                let observeSSH = self?.settings.sshRestore != .off
+                guard tmux != nil || observeSSH else { return }
+                let groups = panes.compactMapValues(\.foregroundGroup)
+                var probes: [UUID: (pid_t, SSHDestination?)] = [:]
+                if observeSSH {
+                    for (id, group) in groups {
+                        guard let terminal = panes[id] else { continue }
+                        if let watch = terminal.sshWatch, watch.group == group || watch.shellGroup == group { continue }
+                        terminal.sshWatch = nil
+                        probes[id] = (group, terminal.launchedSSH)
+                    }
+                }
+                let (watches, names) = await Task.detached(priority: .utility) { [probes] in
+                    let watches = probes.compactMapValues { SSHExitWatch.observe(group: $0.0, launched: $0.1) }
+                    return (watches, tmux?.titles(foregroundGroups: Array(groups.values)) ?? [:])
+                }.value
                 guard !Task.isCancelled else { return }
-                // A pane closed during the query no longer has a TTY.
+                if self?.settings.sshRestore != .off {
+                    for (id, watch) in watches {
+                        guard let terminal = panes[id], self?.live[id]?.view === terminal,
+                              terminal.foregroundGroup == watch.group else { continue }
+                        terminal.sshWatch = watch
+                    }
+                }
                 let current = panes.compactMapValues { $0.ttyName.flatMap { names[$0] } }
                 if self?.tmuxTitles != current {
                     self?.tmuxTitles = current
@@ -744,7 +826,7 @@ final class WorkspaceController {
     func shutdown() {
         pressure?.cancel()
         trimTask?.cancel()
-        tmuxTitleTask?.cancel()
+        terminalMonitor?.cancel()
         sleeping.removeAll()
         saveTask?.cancel()
         for context in contexts.values { context.downloads.cancelAll() }

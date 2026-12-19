@@ -241,7 +241,6 @@ private final class CompactTabView: NSView {
         button.lineBreakMode = .byTruncatingTail
         button.imagePosition = field == nil ? .imageLeading : .imageOnly
         button.imageHugsTitle = true
-        button.symbolConfiguration = .init(pointSize: 12, weight: .regular)
         button.action = field == nil ? #selector(select) : #selector(activateIcon)
         close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Tab")
         close.symbolConfiguration = .init(pointSize: 10, weight: .medium)
@@ -260,7 +259,8 @@ private final class CompactTabView: NSView {
         let title = model.title(for: tab)
         let browser = field == nil ? nil : model.browser
         let loading = browser?.webView.isLoading == true
-        let icon = loading ? "stop.fill" : (browser != nil && hovered ? "arrow.clockwise" : tab.toolbarSymbol)
+        let shortcut = model.tabShortcutSymbol(for: tab)
+        let icon = shortcut ?? (loading ? "stop.fill" : (browser != nil && hovered ? "arrow.clockwise" : tab.toolbarSymbol))
         let action = browser == nil ? nil : (loading ? "Stop Loading" : "Reload Page")
         let site = tab.isSplit || tab.isPinned ? nil : Favicons.shared.image(for: tab.current.content.pageURL)
         let alert = model.alert(in: tab)
@@ -278,6 +278,7 @@ private final class CompactTabView: NSView {
         pinned = tab.isPinned
         symbol = icon
         self.site = site
+        button.symbolConfiguration = .init(pointSize: shortcut == nil ? 12 : 14, weight: .regular)
         button.image = favicon(for: tab, symbol: icon) ?? NSImage(systemSymbolName: icon, accessibilityDescription: nil)
         button.title = field == nil ? " " + title : ""
         button.toolTip = action ?? title
@@ -287,7 +288,7 @@ private final class CompactTabView: NSView {
         needsLayout = true
     }
 
-    /// Reload and Stop replace the icon on hover or while loading.
+    /// Shortcut, Reload and Stop symbols take precedence over a site's icon.
     private func favicon(for tab: Tab, symbol: String) -> NSImage? {
         guard let site, symbol == tab.toolbarSymbol else { return nil }
         return site.sized(14)

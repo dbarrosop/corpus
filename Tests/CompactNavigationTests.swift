@@ -362,3 +362,93 @@ final class CompactNavigationTests: XCTestCase {
         XCTAssertTrue((window.firstResponder as? NSTextView)?.delegate === field)
     }
 }
+
+extension CompactNavigationTests {
+    @MainActor
+    func testHoldingCommandSwapsTabIconsWithoutDisturbingAddressDraft() throws {
+        var session = Session()
+        var shell = Tab(.terminal(directory: "/tmp"))
+        shell.name = "Build"
+        session.workspace.insert(shell)
+        session.workspace.insert(Tab(.browser(nil)))
+        let model = WorkspaceController(session: session)
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let strip = try XCTUnwrap(window.toolbar?.items.compactMap { $0.view as? CompactTabStrip }.first)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+        window.layoutIfNeeded()
+        controller.focusAddress()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("draft", replacementRange: NSRange(location: NSNotFound, length: 0))
+        strip.layoutSubtreeIfNeeded()
+
+        func flags(_ flags: NSEvent.ModifierFlags) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "",
+                charactersIgnoringModifiers: "", isARepeat: false, keyCode: 55))
+            window.sendEvent(event)
+            strip.layoutSubtreeIfNeeded()
+        }
+        let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        let terminal = try XCTUnwrap(buttons.first { $0.toolTip == "Build" })
+        let address = try XCTUnwrap(buttons.first { $0.toolTip == "Reload Page" })
+        let terminalIcon = try XCTUnwrap(terminal.image?.tiffRepresentation)
+        let addressIcon = try XCTUnwrap(address.image?.tiffRepresentation)
+        try flags(.command)
+        func hint(_ number: Int) throws -> Data {
+            try XCTUnwrap(NSImage(systemSymbolName: "\(number).square.fill", accessibilityDescription: nil)?.tiffRepresentation)
+        }
+        XCTAssertEqual(terminal.image?.tiffRepresentation, try hint(2))
+        XCTAssertEqual(address.image?.tiffRepresentation, try hint(3))
+        try flags([])
+        XCTAssertEqual(terminal.image?.tiffRepresentation, terminalIcon)
+        XCTAssertEqual(address.image?.tiffRepresentation, addressIcon)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(editor.string, "draft")
+        XCTAssertEqual(model.live.count, 1)
+
+        try flags(.command)
+        let two = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "2",
+            charactersIgnoringModifiers: "2", isARepeat: false, keyCode: 19))
+        XCTAssertTrue(controller.makeMenu().performKeyEquivalent(with: two))
+        XCTAssertEqual(model.session.tab?.id, shell.id)
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertEqual(address.image?.tiffRepresentation, try hint(2))
+        controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertEqual(address.image?.tiffRepresentation, terminalIcon)
+    }
+
+    @MainActor
+    func testCommandHintsMatchWorkspaceShortcutsAfterReordering() {
+        var session = Session()
+        var split = Tab(.browser(nil))
+        split.split(.right, adding: .terminal(directory: "/tmp"))
+        session.workspace.insert(split)
+        for _ in 3...10 { session.workspace.insert(Tab(.browser(nil))) }
+        var other = Workspace(name: "Other")
+        let foreign = Tab(.browser(nil))
+        other.insert(foreign)
+        session.workspaces.append(other)
+        let model = WorkspaceController(session: session)
+        defer { model.shutdown() }
+
+        XCTAssertNil(model.tabShortcutSymbol(for: split))
+        model.showsTabShortcuts = true
+        XCTAssertEqual(model.tabShortcutSymbol(for: split), "2.square.fill")
+        model.togglePin(split.id)
+        let tabs = model.session.workspace.tabs
+        XCTAssertEqual(tabs.first?.id, split.id)
+        for (index, tab) in tabs.prefix(9).enumerated() {
+            XCTAssertEqual(model.tabShortcutSymbol(for: tab), "\(index + 1).square.fill")
+        }
+        XCTAssertNil(model.tabShortcutSymbol(for: tabs[9]))
+        XCTAssertNil(model.tabShortcutSymbol(for: foreign))
+        model.select(other.id)
+        XCTAssertEqual(model.tabShortcutSymbol(for: foreign), "1.square.fill")
+        XCTAssertNil(model.tabShortcutSymbol(for: split))
+    }
+}

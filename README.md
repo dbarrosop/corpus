@@ -49,7 +49,7 @@ New links from macOS open in the first workspace named **default** in the curren
 | ⌥⌘I / ⌥⌘U | Toggle Web Inspector access / view the live page DOM |
 | ⌘D / ⇧⌘D | Split right / below with a new pane of the focused type |
 | ⌘W / ⇧⌘T | Close focused pane or last tab / reopen most recently closed whole tab |
-| ⌘1…⌘9 | Select by position within this workspace |
+| ⌘1…⌘9 | Select by position within this workspace. Hold ⌘ to see the numbers in place of tab icons in the toolbar and sidebar. |
 | ⌃Tab / ⌃⇧Tab | Next / previous tab, wrapping |
 | ⇧⌘S | Toggle sidebar |
 | ⌘C / ⌘V | Copy / paste; ⌃C remains terminal interrupt |

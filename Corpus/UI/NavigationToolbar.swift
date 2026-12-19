@@ -248,6 +248,13 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         }
     }
 
+    func showTabShortcuts(_ show: Bool) {
+        guard model.showsTabShortcuts != show else { return }
+        model.showsTabShortcuts = show
+        // SwiftUI observes the flag. Refresh only the AppKit strip, not the address editor.
+        tabs.needsLayout = true
+    }
+
     func dismissSuggestions() { suggestions.dismiss() }
 
     func focusAddress() {

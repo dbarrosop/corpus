@@ -197,7 +197,14 @@ private struct TabRow: View {
             }
             Button { model.select(group.id, tab: tab.id) } label: {
                 HStack(spacing: 7) {
-                    PaneIcon(content: tab.current.content, split: tab.isSplit, active: active)
+                    if let shortcut = model.tabShortcutSymbol(for: tab) {
+                        Image(systemName: shortcut)
+                            .font(.system(size: 14))
+                            .foregroundStyle(active ? Color.accentColor : .primary)
+                            .frame(width: 16, height: 16)
+                    } else {
+                        PaneIcon(content: tab.current.content, split: tab.isSplit, active: active)
+                    }
                     Text(title).fontWeight(tab.isSplit ? .medium : .regular).lineLimit(1)
                     Spacer(minLength: 0)
                     if let alert { AlertMark(alert: alert) }

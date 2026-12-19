@@ -1,6 +1,19 @@
 import AppKit
 import WebKit
 
+extension WorkspaceController {
+    static let tabShortcutNumbers = 1...9
+
+    // Use the same positions as the menu, not the toolbar's visible slice
+    // or the sidebar's rows (which also include panes and other workspaces).
+    func tabShortcutSymbol(for tab: Tab) -> String? {
+        guard showsTabShortcuts,
+              let index = session.workspace.tabs.prefix(Self.tabShortcutNumbers.count)
+                .firstIndex(where: { $0.id == tab.id }) else { return nil }
+        return "\(index + 1).square.fill"
+    }
+}
+
 extension WorkspaceWindowController: NSMenuItemValidation {
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
@@ -101,7 +114,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(tabs, "Move Tab Up", "", #selector(moveUpInSidebar))
         command(tabs, "Move Tab Down", "", #selector(moveDownInSidebar))
         tabs.addItem(.separator())
-        for number in 1...9 {
+        for number in WorkspaceController.tabShortcutNumbers {
             command(tabs, "Select Tab \(number)", String(number), #selector(numberedTab(_:)))
             tabs.items.last?.tag = number - 1
         }

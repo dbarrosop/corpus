@@ -4,6 +4,7 @@ import WebKit
 final class WorkspaceWindow: NSWindow {
     var onPane: ((UUID) -> Void)?
     var onCycle: ((Int) -> Void)?
+    var onCommandChange: ((Bool) -> Void)?
     var onInput: ((UUID, NSEvent) -> Void)?
     var onPalette: (() -> Void)?
     private(set) weak var pageEscape: NSEvent?
@@ -16,7 +17,9 @@ final class WorkspaceWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+        if event.type == .flagsChanged {
+            onCommandChange?(event.modifierFlags.contains(.command))
+        } else if event.type == .leftMouseDown || event.type == .rightMouseDown {
             shortcutPage = nil
             trackPane(contentView?.hitTest(event.locationInWindow), input: event)
         } else if event.type == .keyDown,
@@ -150,6 +153,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             } else { model?.acknowledgeAlert(id) }
         }
         window.onCycle = { [weak model] in model?.cycle($0) }
+        window.onCommandChange = { [weak navigation] in navigation?.showTabShortcuts($0) }
         window.onPalette = { [weak self] in self?.showPalette() }
         model.onUpdate = { [weak self] in self?.update($0) }
         model.onSaveError = { [weak self] in self?.report($0) }
@@ -189,12 +193,16 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        navigation.showTabShortcuts(NSEvent.modifierFlags.contains(.command))
         if let terminal = model.terminal, window?.firstResponder === terminal, let id = model.session.tab?.focus {
             model.acknowledgeAlert(id)
         }
         navigation.update()
     }
-    func windowDidResignKey(_ notification: Notification) { navigation.dismissSuggestions() }
+    func windowDidResignKey(_ notification: Notification) {
+        navigation.showTabShortcuts(false)
+        navigation.dismissSuggestions()
+    }
     func windowWillStartLiveResize(_ notification: Notification) { navigation.dismissSuggestions() }
 
     func windowDidChangeScreen(_ notification: Notification) {

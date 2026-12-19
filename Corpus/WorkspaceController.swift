@@ -60,6 +60,7 @@ final class WorkspaceController {
         if case .terminal(let terminal) = active { return terminal }
         return nil
     }
+    var showsTabShortcuts = false
     private(set) var zoomed = false
     var visibleTab: Tab? {
         guard zoomed, var tab = session.tab else { return session.tab }

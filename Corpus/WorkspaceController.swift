@@ -94,7 +94,7 @@ final class WorkspaceController {
         self.store = store
         library = BrowserLibrary(store: store)
         library.onError = { [weak self] in self?.onSaveError?($0) }
-        settings.onLimitChange = { [weak self] in self?.configureMemoryPolicy() }
+        settings.onMemoryPolicyChange = { [weak self] in self?.configureMemoryPolicy() }
         settings.onSSHRestoreChange = { [weak self] in
             guard let self else { return }
             if self.settings.sshRestore == .off {
@@ -255,7 +255,7 @@ final class WorkspaceController {
             browser.onVisit = { [weak self] url in
                 guard let self else { return }
                 self.library.add(url, kind: .history, in: context.profile)
-                if self.settings.backgroundLimit > 0, self.session.tab?.root.pane(id) == nil {
+                if self.settings.hibernationEnabled, self.session.tab?.root.pane(id) == nil {
                     self.scheduleHibernation()
                 }
             }
@@ -660,6 +660,7 @@ final class WorkspaceController {
     func toggleGroup(_ id: UUID) {
         guard let index = session.workspaces.firstIndex(where: { $0.id == id }) else { return }
         session.workspaces[index].expanded.toggle()
+        if settings.hibernateCollapsedWorkspaces { scheduleHibernation() }
     }
 
     func addWorkspace(_ name: String, using chosen: BrowserProfile? = nil) {
@@ -852,7 +853,8 @@ extension WorkspaceController {
 
     func scheduleHibernation(immediately: Bool = false) {
         trimTask?.cancel()
-        guard settings.backgroundLimit > 0 else { return }
+        guard settings.backgroundLimit > 0 ||
+            (settings.hibernateCollapsedWorkspaces && session.workspaces.contains(where: { !$0.expanded })) else { return }
         trimTask = Task { [weak self] in
             if !immediately {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -862,28 +864,45 @@ extension WorkspaceController {
         }
     }
 
-    private func inactiveBrowser(_ id: UUID) -> BrowserSession? {
+    private func inactiveBrowser(_ id: UUID, requiresCollapse: Bool) -> BrowserSession? {
         guard case .browser(let browser) = live[id], !browser.context.profile.isPrivate,
               let location = session.location(of: id) else { return nil }
-        let tab = session.workspaces[location.workspace].tabs[location.tab]
+        let group = session.workspaces[location.workspace]
+        if requiresCollapse {
+            guard settings.hibernateCollapsedWorkspaces, !group.expanded else { return nil }
+        } else if settings.backgroundLimit == 0 { return nil }
+        let tab = group.tabs[location.tab]
         guard tab.id != session.tab?.id, !tab.isPinned, case .leaf = tab.root else { return nil }
         return browser
     }
 
     func hibernateBackgroundPages(keeping limit: Int) async {
-        guard settings.backgroundLimit > 0, !hasActiveDownloads else { return }
+        guard settings.hibernationEnabled, !hasActiveDownloads else { return }
         let activeID = session.tab?.id
-        let candidates = session.workspaces.flatMap(\.tabs).compactMap { tab -> (UUID, ContinuousClock.Instant)? in
-            guard tab.id != activeID, !tab.isPinned, case .leaf = tab.root,
-                  case .browser(let browser) = live[tab.focus], !browser.context.profile.isPrivate else { return nil }
-            return (tab.focus, browser.lastVisible)
-        }.sorted { $0.1 > $1.1 }
-        for (id, lastVisible) in candidates.dropFirst(limit) {
-            guard !Task.isCancelled, settings.backgroundLimit > 0, !hasActiveDownloads else { return }
+        var candidates: [(id: UUID, lastVisible: ContinuousClock.Instant, collapsed: Bool)] = []
+        for group in session.workspaces {
+            let collapsed = settings.hibernateCollapsedWorkspaces && !group.expanded
+            guard collapsed || settings.backgroundLimit > 0 else { continue }
+            for tab in group.tabs where tab.id != activeID && !tab.isPinned {
+                guard case .leaf = tab.root, case .browser(let browser) = live[tab.focus],
+                      !browser.context.profile.isPrivate else { continue }
+                candidates.append((tab.focus, browser.lastVisible, collapsed))
+            }
+        }
+        // Collapsed workspaces don't use up slots reserved for recent pages.
+        var remaining = limit
+        if remaining > 0 { candidates.sort { $0.lastVisible > $1.lastVisible } }
+        for (id, lastVisible, collapsed) in candidates {
+            guard !Task.isCancelled, !hasActiveDownloads else { return }
+            if !collapsed && remaining > 0 {
+                remaining -= 1
+                continue
+            }
             guard case .browser(let browser) = live[id], browser.mayHibernate,
                   await browser.isReadOnlyPage(),
-                  // The user can switch, pin, close or merge tabs during IPC.
-                  !Task.isCancelled, inactiveBrowser(id) === browser, browser.lastVisible == lastVisible,
+                  // The user can expand, switch, pin, close or merge tabs during IPC.
+                  !Task.isCancelled, inactiveBrowser(id, requiresCollapse: collapsed) === browser,
+                  browser.lastVisible == lastVisible,
                   browser.mayHibernate, !hasActiveDownloads,
                   let state = browser.webView.interactionState else { continue }
             sleeping[id] = state

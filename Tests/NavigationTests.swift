@@ -571,6 +571,75 @@ final class NavigationTests: XCTestCase {
         XCTAssertNil(panel())
     }
 
+    @MainActor @discardableResult
+    private func loadPage(_ path: String, port: UInt16, in model: WorkspaceController) async throws -> Tab {
+        let browser = try XCTUnwrap(model.browser)
+        browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)")))
+        try await waitFor(browser.webView, path: path)
+        for _ in 0..<100 where !browser.finishedGET { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(browser.finishedGET)
+        return try XCTUnwrap(model.session.tab)
+    }
+
+    @MainActor
+    func testCollapsedWorkspaceHibernatesOnlyInactivePagesUntilSelected() async throws {
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+
+        let personal = model.session.selectedWorkspace
+        let warm = try await loadPage("/warm", port: port, in: model)
+        model.newBrowser()
+        model.addWorkspace("Project")
+        let project = model.session.selectedWorkspace
+        let page = try await loadPage("/project", port: port, in: model)
+        let released = { [weak initial = model.browser] in initial == nil }
+        model.newTerminal()
+        let shell = try XCTUnwrap(model.terminal)
+        model.newBrowser()
+        let pinned = try await loadPage("/pinned", port: port, in: model)
+        model.togglePin(pinned.id)
+        model.newBrowser()
+        let visible = try await loadPage("/visible", port: port, in: model)
+
+        model.toggleGroup(project)
+        await model.hibernateBackgroundPages(keeping: 0)
+        XCTAssertEqual(model.sleepingCount, 0, "Collapse is visual by default")
+        model.toggleGroup(project)
+        model.settings.hibernateCollapsedWorkspaces = true
+        XCTAssertEqual(model.settings.backgroundLimit, 0)
+        model.toggleGroup(project)
+        XCTAssertFalse(released(), "Allow a quick undo before releasing views")
+        for _ in 0..<120 where !model.isSleeping(page) { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(model.sleepingCount, 1)
+        XCTAssertTrue(released())
+        XCTAssertNotNil(shell.surface)
+        XCTAssertNotNil(model.live[pinned.focus])
+        XCTAssertNotNil(model.live[warm.focus])
+        XCTAssertNotNil(model.live[visible.focus])
+        XCTAssertEqual(model.session.tab?.id, visible.id)
+
+        // The visible page becomes eligible only after leaving the workspace.
+        // It must not displace a less recent page in the expanded workspace.
+        model.select(personal)
+        model.settings.backgroundLimit = 3
+        await model.hibernateBackgroundPages(keeping: 1)
+        XCTAssertTrue(model.isSleeping(visible))
+        XCTAssertNotNil(model.live[warm.focus])
+        model.toggleGroup(project)
+        XCTAssertTrue(model.isSleeping(page))
+        XCTAssertNil(model.live[page.focus])
+        model.select(project, tab: page.id)
+        try await waitFor(try XCTUnwrap(model.browser?.webView), path: "/project")
+        XCTAssertFalse(model.isSleeping(page))
+        XCTAssertTrue(model.isSleeping(visible))
+    }
+
     @MainActor
     func testHibernationKeepsEditsAndRestoresHistory() async throws {
         let (listener, port) = try await startServer()
@@ -583,25 +652,18 @@ final class NavigationTests: XCTestCase {
         defer { window.orderOut(nil); model.shutdown() }
         let first = try XCTUnwrap(model.session.tab)
         let released = { [weak initial = model.browser] in initial == nil }
-        func load(_ path: String) async throws {
-            let browser = try XCTUnwrap(model.browser)
-            browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)")))
-            try await waitFor(browser.webView, path: path)
-            for _ in 0..<100 where !browser.finishedGET { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertTrue(browser.finishedGET)
-        }
-        try await load("/one")
-        try await load("/two")
+        try await loadPage("/one", port: port, in: model)
+        try await loadPage("/two", port: port, in: model)
         model.newBrowser()
-        try await load("/draft")
+        try await loadPage("/draft", port: port, in: model)
         let editor = try XCTUnwrap(model.browser)
         _ = try await editor.webView.evaluateJavaScript("document.body.innerHTML='<textarea>unsaved</textarea>'; void 0")
         model.newBrowser()
-        try await load("/pinned")
+        try await loadPage("/pinned", port: port, in: model)
         let pin = try XCTUnwrap(model.session.tab)
         model.togglePin(pin.id)
         model.newBrowser()
-        try await load("/recent")
+        try await loadPage("/recent", port: port, in: model)
         let recent = try XCTUnwrap(model.browser)
         let recentID = try XCTUnwrap(model.session.tab?.focus)
         model.newTerminal()

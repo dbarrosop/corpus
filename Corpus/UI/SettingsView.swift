@@ -61,12 +61,15 @@ struct SettingsView: View {
                                 Text(limit == 0 ? "All tabs" : "\(limit) tabs").tag(limit)
                             }
                         }
-                        Text("With a limit, older eligible pages can hibernate. Under memory pressure more may sleep. Tabs reload on selection; unsaved site state can be lost.")
-                        Text("Pin important pages to keep them live. Terminals, splits, private tabs and detected edits are always excluded.")
+                        Text("With a limit, older eligible pages can hibernate. Under memory pressure more may sleep.")
+                        Toggle("Hibernate tabs in collapsed workspaces", isOn: $settings.hibernateCollapsedWorkspaces)
+                        Text("Even with “All tabs” selected, inactive pages can sleep when you collapse a workspace in the sidebar. They wake when you select them.")
+                            .foregroundStyle(.secondary)
+                        Text("Unsaved site state may be lost. Pin important pages to keep them live. Terminals, splits, private tabs and detected edits are excluded.")
                             .foregroundStyle(.secondary)
                         LabeledContent("Hibernating tabs", value: "\(model.sleepingCount)")
                         Button("Hibernate Eligible Tabs Now") { model.scheduleHibernation(immediately: true) }
-                            .disabled(settings.backgroundLimit == 0)
+                            .disabled(!settings.hibernationEnabled)
                     }
                 }
                 .formStyle(.grouped)

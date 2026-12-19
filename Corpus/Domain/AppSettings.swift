@@ -21,10 +21,17 @@ final class AppSettings {
     static let zoomValues = [75, 90, 100, 110, 125, 150, 175, 200]
     static let limits = [0, 3, 8, 16, 32]
     private let defaults: UserDefaults?
-    @ObservationIgnored var onLimitChange: (() -> Void)?
+    @ObservationIgnored var onMemoryPolicyChange: (() -> Void)?
     var backgroundLimit: Int {
-        didSet { defaults?.set(backgroundLimit, forKey: "backgroundLimit"); onLimitChange?() }
+        didSet { defaults?.set(backgroundLimit, forKey: "backgroundLimit"); onMemoryPolicyChange?() }
     }
+    var hibernateCollapsedWorkspaces: Bool {
+        didSet {
+            defaults?.set(hibernateCollapsedWorkspaces, forKey: "hibernateCollapsedWorkspaces")
+            onMemoryPolicyChange?()
+        }
+    }
+    var hibernationEnabled: Bool { backgroundLimit > 0 || hibernateCollapsedWorkspaces }
     @ObservationIgnored var onAppearanceChange: (() -> Void)?
     @ObservationIgnored var onZoomChange: (() -> Void)?
 
@@ -62,6 +69,7 @@ final class AppSettings {
         self.defaults = defaults
         let limit = defaults?.integer(forKey: "backgroundLimit") ?? 0
         backgroundLimit = Self.limits.contains(limit) ? limit : 0
+        hibernateCollapsedWorkspaces = defaults?.bool(forKey: "hibernateCollapsedWorkspaces") ?? false
         appearance = Appearance(rawValue: defaults?.string(forKey: "appearance") ?? "") ?? .system
         searchEngine = SearchEngine(rawValue: defaults?.string(forKey: "searchEngine") ?? "") ?? .duckDuckGo
         suggestHistory = defaults?.object(forKey: "suggestHistory") as? Bool ?? true

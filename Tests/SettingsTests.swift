@@ -43,6 +43,10 @@ final class SettingsTests: XCTestCase {
         settings.suggestHistory = false
         settings.blankOnLaunch = true
         settings.pageZoom = 125
+        XCTAssertFalse(settings.hibernateCollapsedWorkspaces)
+        settings.hibernateCollapsedWorkspaces = true
+        XCTAssertTrue(settings.hibernationEnabled)
+        XCTAssertEqual(settings.backgroundLimit, 0)
         settings.backgroundLimit = 8
         settings.notifyCompletion = false
         XCTAssertFalse(settings.restoreTmux)
@@ -57,6 +61,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(saved.suggestHistory)
         XCTAssertTrue(saved.blankOnLaunch)
         XCTAssertEqual(saved.backgroundLimit, 8)
+        XCTAssertTrue(saved.hibernateCollapsedWorkspaces)
         XCTAssertFalse(saved.notifyCompletion)
         XCTAssertTrue(saved.restoreTmux)
         XCTAssertEqual(saved.sshRestore, .automatic)

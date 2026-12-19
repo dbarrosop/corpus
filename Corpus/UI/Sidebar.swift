@@ -120,7 +120,16 @@ struct Sidebar: View {
                 HStack {
                     Text(group.name).fontWeight(active ? .bold : .semibold).lineLimit(1)
                     Spacer()
-                    if !group.expanded, let alert = model.alert(in: group) { AlertMark(alert: alert) }
+                    if !group.expanded {
+                        if let alert = model.alert(in: group) { AlertMark(alert: alert) }
+                        let sleeping = group.tabs.count(where: { model.isSleeping($0) })
+                        if sleeping > 0 {
+                            Label("\(sleeping)", systemImage: "moon.zzz")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .help("Hibernating tabs: \(sleeping)")
+                                .accessibilityLabel("Hibernating tabs: \(sleeping)")
+                        }
+                    }
                     Text("\(group.tabs.count)").foregroundStyle(Color.secondary).monospacedDigit()
                 }
                 .contentShape(Rectangle())

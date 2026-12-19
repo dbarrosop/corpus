@@ -49,6 +49,39 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testCollapsedWorkspaceDistinguishesDefaultFiltersFromEdits() async throws {
+        let browser = BrowserSession(url: nil)
+        defer { browser.close() }
+        let view = browser.webView
+        // Repository and issue-list filters are text comboboxes, not type=search.
+        view.loadHTMLString("""
+            <input id="jump" type="text" role="combobox">
+            <input id="filter" type="text" role="combobox" value="is:issue is:open">
+            <input id="task" type="checkbox" checked>
+            <select id="sort"><option>Recent</option><option>Oldest</option></select>
+            <dialog><textarea id="feedback"></textarea></dialog>
+            <div id="comment" contenteditable="true" role="textbox"><br></div>
+            <div contenteditable="false">Read only</div>
+            """, baseURL: URL(string: "https://example.test/issues"))
+        for _ in 0..<100 where !browser.finishedGET { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(browser.hibernationBlock)
+        let regular = await browser.checkPageForHibernation(collapsed: false)
+        XCTAssertEqual(regular, .controls)
+        let untouched = await browser.checkPageForHibernation(collapsed: true)
+        XCTAssertNil(untouched)
+
+        _ = try await view.evaluateJavaScript("window.initial = document.body.innerHTML; void 0")
+        for change in [
+            "jump.value = 'draft'", "filter.value = ''", "task.checked = false", "sort.selectedIndex = 1",
+            "feedback.value = 'unsent'", "comment.textContent = 'review'", "comment.innerHTML = '<img>'"
+        ] {
+            _ = try await view.evaluateJavaScript("document.body.innerHTML = window.initial; " + change + "; void 0")
+            let block = await browser.checkPageForHibernation(collapsed: true)
+            XCTAssertEqual(block, .controls, change)
+        }
+    }
+
+    @MainActor
     func testSwitchPreservesMixedLayout() async throws {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)

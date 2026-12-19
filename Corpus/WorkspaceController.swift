@@ -77,6 +77,7 @@ final class WorkspaceController {
     @ObservationIgnored private var pressure: DispatchSourceMemoryPressure?
     // Opaque, possibly sensitive WKWebView state never enters Session or SQLite.
     private var sleeping: [UUID: Any] = [:]
+    private(set) var lastHibernationSkips: [HibernationBlock: Int]?
     var sleepingCount: Int { sleeping.count }
     func isSleeping(_ tab: Tab) -> Bool { sleeping[tab.focus] != nil }
     @ObservationIgnored private let store: SessionStore?
@@ -854,8 +855,11 @@ extension WorkspaceController {
 
     func scheduleHibernation(immediately: Bool = false) {
         trimTask?.cancel()
-        guard settings.backgroundLimit > 0 ||
-            (settings.hibernateCollapsedWorkspaces && session.workspaces.contains(where: { !$0.expanded })) else { return }
+        guard settings.hibernationEnabled,
+              immediately || settings.backgroundLimit > 0 || session.workspaces.contains(where: { !$0.expanded }) else {
+            lastHibernationSkips = nil
+            return
+        }
         trimTask = Task { [weak self] in
             if !immediately {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -877,37 +881,66 @@ extension WorkspaceController {
         return browser
     }
 
-    func hibernateBackgroundPages(keeping limit: Int) async {
-        guard settings.hibernationEnabled, !hasActiveDownloads else { return }
+    private struct HibernationCandidate {
+        let id: UUID
+        let lastVisible: ContinuousClock.Instant
+        let collapsed: Bool
+    }
+
+    private func hibernationCandidates(kept: inout [HibernationBlock: Int]) -> [HibernationCandidate] {
         let activeID = session.tab?.id
-        var candidates: [(id: UUID, lastVisible: ContinuousClock.Instant, collapsed: Bool)] = []
-        for group in session.workspaces {
+        var candidates: [HibernationCandidate] = []
+        for group in session.workspaces where group.effectiveProfileID != BrowserProfile.ephemeral.id {
             let collapsed = settings.hibernateCollapsedWorkspaces && !group.expanded
-            guard collapsed || settings.backgroundLimit > 0 else { continue }
-            for tab in group.tabs where tab.id != activeID && !tab.isPinned {
-                guard case .leaf = tab.root, case .browser(let browser) = live[tab.focus],
-                      !browser.context.profile.isPrivate else { continue }
-                candidates.append((tab.focus, browser.lastVisible, collapsed))
+            for tab in group.tabs {
+                guard case .leaf = tab.root else {
+                    for pane in tab.root.panes {
+                        if case .browser = live[pane.id] { kept[.split, default: 0] += 1 }
+                    }
+                    continue
+                }
+                guard case .browser(let browser) = live[tab.focus] else { continue }
+                if tab.id == activeID { kept[.active, default: 0] += 1 }
+                else if tab.isPinned { kept[.pinned, default: 0] += 1 }
+                else if !collapsed && settings.backgroundLimit == 0 { kept[.expanded, default: 0] += 1 }
+                else { candidates.append(.init(id: tab.focus, lastVisible: browser.lastVisible, collapsed: collapsed)) }
             }
         }
+        return candidates
+    }
+
+    private func hibernate(_ candidate: HibernationCandidate) async -> HibernationBlock? {
+        let id = candidate.id
+        guard !hasActiveDownloads else { return .download }
+        guard case .browser(let browser) = live[id] else { return nil }
+        if let block = await browser.checkPageForHibernation(collapsed: candidate.collapsed) { return block }
+        // The user can expand, switch, pin, close or merge tabs during IPC.
+        guard !Task.isCancelled, inactiveBrowser(id, requiresCollapse: candidate.collapsed) === browser,
+              browser.lastVisible == candidate.lastVisible else { return nil }
+        if let block = browser.hibernationBlock { return block }
+        guard !hasActiveDownloads else { return .download }
+        guard let state = browser.webView.interactionState else { return .unavailable }
+        sleeping[id] = state
+        live.removeValue(forKey: id)?.close()
+        return nil
+    }
+
+    func hibernateBackgroundPages(keeping limit: Int) async {
+        guard settings.hibernationEnabled else { return }
+        var kept: [HibernationBlock: Int] = [:]
+        var candidates = hibernationCandidates(kept: &kept)
         // Collapsed workspaces don't use up slots reserved for recent pages.
         var remaining = limit
         if remaining > 0 { candidates.sort { $0.lastVisible > $1.lastVisible } }
-        for (id, lastVisible, collapsed) in candidates {
-            guard !Task.isCancelled, !hasActiveDownloads else { return }
-            if !collapsed && remaining > 0 {
+        for candidate in candidates {
+            guard !Task.isCancelled else { return }
+            if !candidate.collapsed && remaining > 0 {
                 remaining -= 1
-                continue
+                kept[.recent, default: 0] += 1
+            } else if let reason = await hibernate(candidate) {
+                kept[reason, default: 0] += 1
             }
-            guard case .browser(let browser) = live[id], browser.mayHibernate,
-                  await browser.isReadOnlyPage(),
-                  // The user can expand, switch, pin, close or merge tabs during IPC.
-                  !Task.isCancelled, inactiveBrowser(id, requiresCollapse: collapsed) === browser,
-                  browser.lastVisible == lastVisible,
-                  browser.mayHibernate, !hasActiveDownloads,
-                  let state = browser.webView.interactionState else { continue }
-            sleeping[id] = state
-            live.removeValue(forKey: id)?.close()
         }
+        if !Task.isCancelled { lastHibernationSkips = kept }
     }
 }

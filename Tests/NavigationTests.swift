@@ -595,10 +595,20 @@ final class NavigationTests: XCTestCase {
         let personal = model.session.selectedWorkspace
         let warm = try await loadPage("/warm", port: port, in: model)
         model.newBrowser()
+        model.split(.right, browser: true)
         model.addWorkspace("Project")
         let project = model.session.selectedWorkspace
+        let fields = """
+        document.body.innerHTML = `<input type="hidden" value="metadata"><input type="search"><input type="submit">
+            <input type="text" role="combobox" value="is:issue is:open"><textarea hidden></textarea>`; void 0
+        """
         let page = try await loadPage("/project", port: port, in: model)
-        let released = { [weak initial = model.browser] in initial == nil }
+        _ = try await model.browser?.webView.evaluateJavaScript(fields)
+        let released = { [weak view = model.browser?.webView] in view == nil }
+        model.newBrowser()
+        try await loadPage("/draft", port: port, in: model)
+        let editor = try XCTUnwrap(model.browser?.webView)
+        _ = try await editor.evaluateJavaScript(fields + "; document.querySelector('[type=search]').value='unsaved'; void 0")
         model.newTerminal()
         let shell = try XCTUnwrap(model.terminal)
         model.newBrowser()
@@ -615,9 +625,13 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(model.settings.backgroundLimit, 0)
         model.toggleGroup(project)
         XCTAssertFalse(released(), "Allow a quick undo before releasing views")
-        for _ in 0..<120 where !model.isSleeping(page) { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<120 where model.lastHibernationSkips == nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(model.isSleeping(page))
         XCTAssertEqual(model.sleepingCount, 1)
-        XCTAssertTrue(released())
+        XCTAssertTrue(released(), "The WKWebView itself should be released")
+        XCTAssertEqual(model.lastHibernationSkips, [.expanded: 1, .split: 2, .pinned: 1, .active: 1, .controls: 1])
+        let draft = try await editor.evaluateJavaScript("document.querySelector('[type=search]').value")
+        XCTAssertEqual(draft as? String, "unsaved")
         XCTAssertNotNil(shell.surface)
         XCTAssertNotNil(model.live[pinned.focus])
         XCTAssertNotNil(model.live[warm.focus])
@@ -681,6 +695,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(model.sleepingCount, 1)
         XCTAssertTrue(model.isSleeping(first))
         XCTAssertNil(model.live[first.focus])
+        XCTAssertEqual(model.lastHibernationSkips, [.active: 1, .input: 1, .pinned: 1, .controls: 1])
         XCTAssertTrue(released())
         XCTAssertNotNil(terminal.surface)
         XCTAssertNotNil(model.live[pin.focus])

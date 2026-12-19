@@ -63,13 +63,26 @@ struct SettingsView: View {
                         }
                         Text("With a limit, older eligible pages can hibernate. Under memory pressure more may sleep.")
                         Toggle("Hibernate tabs in collapsed workspaces", isOn: $settings.hibernateCollapsedWorkspaces)
-                        Text("Even with “All tabs” selected, inactive pages can sleep when you collapse a workspace in the sidebar. They wake when you select them.")
-                            .foregroundStyle(.secondary)
-                        Text("Unsaved site state may be lost. Pin important pages to keep them live. Terminals, splits, private tabs and detected edits are excluded.")
-                            .foregroundStyle(.secondary)
-                        LabeledContent("Hibernating tabs", value: "\(model.sleepingCount)")
+                        Text("With “All tabs”, only eligible pages in collapsed workspaces sleep. The active tab, pinned tabs, splits, terminals and private tabs stay live.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text("Sleeping pages reload on selection. Pin important pages to avoid losing unsaved site state.")
+                            .font(.caption).foregroundStyle(.secondary)
                         Button("Hibernate Eligible Tabs Now") { model.scheduleHibernation(immediately: true) }
                             .disabled(!settings.hibernationEnabled)
+                    }
+                    Section("Browser memory") {
+                        LabeledContent("Hibernating tabs", value: "\(model.sleepingCount)")
+                        if let kept = model.lastHibernationSkips {
+                            DisclosureGroup("Browser panes kept live at last check: \(kept.values.reduce(0, +))") {
+                                ForEach(HibernationBlock.allCases, id: \.self) { reason in
+                                    if let count = kept[reason] {
+                                        LabeledContent(reason.rawValue, value: "\(count)")
+                                    }
+                                }
+                            }
+                        }
+                        Text("Counts cover all non-private profiles. Hibernation releases the web view, but WebKit may keep processes around for reuse.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .formStyle(.grouped)

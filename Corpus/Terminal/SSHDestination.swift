@@ -8,7 +8,7 @@ enum SSHRestoreMode: String, Sendable {
         case .off: "SSH destinations aren’t saved. Both restore options exclude private workspaces."
         case .ask: "Saves the SSH destination, port and any chosen tmux session. Asks before connecting."
         case .automatic: "Connects when you open the tab, using the saved SSH destination, port and any chosen tmux session."
-        case .tmux: "Connects when you open the tab. Attaches to the saved session or lets remote tmux choose. Falls back to a remote shell."
+        case .tmux: "Attaches to the saved session or lets remote tmux choose. On tmux 3.2+, busy sessions share windows but switch independently. Falls back to a remote shell."
         }
     }
 
@@ -146,6 +146,14 @@ struct SSHDestination: Codable, Equatable, Sendable {
                 // Quote the exact target remotely too (zsh expands leading '=').
                 remote += #" -t "=\#(tmuxSession)""#
             }
+            // Let tmux choose an unattached session first. If this client
+            // landed on a busy one, give it an independent current window.
+            // run-shell -C (3.2+) expands the numeric ID inside tmux, never
+            // a session name in a shell. Only the new session gets cleanup.
+            let shared = "#{&&:#{session_many_attached},#{>=:#{version},3.2}}"
+            let cleanup = "#{?#{>=:#{version},3.4},keep-last,on}"
+            let group = "new-session -t #{session_id} ; set-option destroy-unattached \(cleanup)"
+            remote += #" \; if-shell -F "\#(shared)" "run-shell -C \"\#(group)\"""#
             args.append(#"'\#(remote) || exec "$SHELL" -l'"#)
         }
         return args.joined(separator: " ")

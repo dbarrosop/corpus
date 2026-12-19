@@ -233,6 +233,67 @@ final class TmuxTests: XCTestCase {
     }
 
     @MainActor
+    func testRemoteRestoresShareWindowsButNotWindowSelection() async throws {
+        let server = try TestServer()
+        let original = try server.start("project")
+        defer { _ = try? server.run("kill-server") }
+        guard try server.run("display-message", "-p", "#{>=:#{version},3.2}") == "1\n" else {
+            throw XCTSkip("Requires tmux 3.2 or newer")
+        }
+        try server.run("new-window", "-n", "second", "/bin/cat")
+
+        // Use the generated SSH payload and a real Ghostty PTY, substituting
+        // a local shell and the isolated socket for the network connection.
+        func connect(_ name: String? = nil) throws -> TerminalView {
+            let ssh = SSHDestination(destination: "work", port: nil, tmuxSession: name)
+            let prefix = "/usr/bin/env /usr/bin/ssh -t -- work 'tmux "
+            let command = try XCTUnwrap(ssh.command(tryTmux: true))
+            guard command.hasPrefix(prefix) else { throw WorkspaceError("Unexpected SSH command") }
+            let executable = server.tmux.executable.path.replacingOccurrences(of: "'", with: "'\\''")
+            let local = #"/usr/bin/env -u TMUX -u TMUX_PANE /bin/sh -c '"$1" -f /dev/null -L "$2" "#
+                + command.dropFirst(prefix.count) + " sh '\(executable)' '\(server.tmux.socketName)'"
+            return TerminalView(directory: "/tmp", ssh: .connect(ssh, command: local))
+        }
+        func binding(_ view: TerminalView, excluding: TmuxSession? = nil) async throws -> TmuxSession {
+            for _ in 0..<100 {
+                if let tty = view.ttyName, let session = server.tmux.clients()[tty], session != excluding {
+                    return session
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw WorkspaceError("No independent tmux client attached")
+        }
+        let first = try connect()
+        defer { first.close() }
+        let initial = try await binding(first)
+        XCTAssertEqual(initial, original)
+        let second = try connect()
+        defer { second.close() }
+        let peer = try await binding(second, excluding: original)
+        let base = "$\(original.id)"
+        let group = "$\(peer.id)"
+        XCTAssertEqual(try server.run("list-windows", "-t", base, "-F", "#{window_id}"),
+                       try server.run("list-windows", "-t", group, "-F", "#{window_id}"))
+        try server.run("select-window", "-t", "\(group):1")
+        try server.run("select-window", "-t", "\(base):0")
+        XCTAssertEqual(try server.run("display-message", "-p", "-t", group, "#{window_index}"), "1\n")
+        XCTAssertEqual(try server.run("display-message", "-p", "-t", base, "#{window_index}"), "0\n")
+        try server.run("detach-client", "-t", XCTUnwrap(second.ttyName))
+        XCTAssertEqual(try server.run("list-sessions", "-F", "#{session_id}"), base + "\n")
+        XCTAssertEqual(server.tmux.clients(), [try XCTUnwrap(first.ttyName): original])
+
+        // A named attachment must still share the requested project's windows,
+        // not an unrelated unattached session that tmux would otherwise prefer.
+        let other = try server.start("other")
+        let named = try connect("project")
+        defer { named.close() }
+        let linked = try await binding(named, excluding: original)
+        XCTAssertNotEqual(linked, other)
+        XCTAssertEqual(try server.run("list-windows", "-t", "$\(linked.id)", "-F", "#{window_id}"),
+                       try server.run("list-windows", "-t", base, "-F", "#{window_id}"))
+    }
+
+    @MainActor
     func testRestoreCurrentSessionAfterSwitchAndRelaunch() async throws {
         let server = try TestServer()
         let tmux = server.tmux

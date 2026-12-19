@@ -29,7 +29,9 @@ final class SSHTests: XCTestCase {
         XCTAssertEqual(SSHRestoreMode.ask.startup(for: destination), .ask(destination))
         XCTAssertEqual(SSHRestoreMode.automatic.startup(for: destination),
                        .connect(destination, command: "/usr/bin/env /usr/bin/ssh -p 2202 -- user@sample.invalid"))
-        let attach = #"/usr/bin/env /usr/bin/ssh -p 2202 -t -- user@sample.invalid 'tmux attach-session || exec "$SHELL" -l'"#
+        let attach = try XCTUnwrap(destination.command(tryTmux: true))
+        XCTAssertTrue(attach.hasPrefix("/usr/bin/env /usr/bin/ssh -p 2202 -t -- user@sample.invalid 'tmux attach-session "))
+        XCTAssertTrue(attach.hasSuffix(#" || exec "$SHELL" -l'"#))
         XCTAssertEqual(SSHRestoreMode.tmux.startup(for: destination), .connect(destination, command: attach))
     }
 
@@ -37,7 +39,9 @@ final class SSHTests: XCTestCase {
         let named = try XCTUnwrap(SSHDestination.parse(["-t", "work", "tmux", "attach", "-t", "build-1"]))
         XCTAssertEqual(named.tmuxSession, "build-1")
         XCTAssertEqual(SSHDestination.parse(["-tt", "work", "tmux attach-session -t =build-1"]), named)
-        let command = #"/usr/bin/env /usr/bin/ssh -t -- work 'tmux attach-session -t "=build-1" || exec "$SHELL" -l'"#
+        let command = try XCTUnwrap(named.command())
+        XCTAssertTrue(command.hasPrefix(#"/usr/bin/env /usr/bin/ssh -t -- work 'tmux attach-session -t "=build-1" "#))
+        XCTAssertTrue(command.hasSuffix(#" || exec "$SHELL" -l'"#))
         XCTAssertEqual(SSHRestoreMode.automatic.startup(for: named), .connect(named, command: command))
         XCTAssertEqual(SSHRestoreMode.tmux.startup(for: named), .connect(named, command: command))
 

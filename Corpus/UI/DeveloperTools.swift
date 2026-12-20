@@ -3,7 +3,17 @@ import SwiftUI
 import WebKit
 
 /// Bound to one live browser pane, never to the profile's shared script controller.
-final class DeveloperTools: NSPanel, NSTextFieldDelegate {
+final class DeveloperTools: NSView, NSTextFieldDelegate {
+    enum Mode { case docked, minimized, maximized }
+    static let barHeight: CGFloat = 36
+    private(set) var mode: Mode = .docked
+    var onClose: (() -> Void)?
+    let contentView = NSStackView()
+    private let minimizeButton = NSButton()
+    private let maximizeButton = NSButton()
+    private let closeButton = NSButton()
+    private let compactSections = NSPopUpButton()
+    private lazy var status = NSHostingView(rootView: DeveloperStatus(log: network) { [weak self] in self?.restore() })
     enum Section: Int { case overview, elements, network, console }
     let network: NetworkRecorder
     let elements: ElementInspector
@@ -21,7 +31,6 @@ final class DeveloperTools: NSPanel, NSTextFieldDelegate {
     private let editor = NSTextField()
     private let run = NSButton(title: "Run", target: nil, action: nil)
     private let consoleRow = NSStackView()
-    private let capture = NSButton(checkboxWithTitle: "Capture Console", target: nil, action: nil)
     private let consoleCapture = ConsoleCapture()
     private var transcript = ""
     private var request = 0
@@ -33,30 +42,46 @@ final class DeveloperTools: NSPanel, NSTextFieldDelegate {
         elements = ElementInspector(browser)
         networkView = NSHostingView(rootView: NetworkView(log: network))
         elementsView = NSHostingView(rootView: ElementsView(inspector: elements))
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 650),
-                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        title = "Developer Tools · " + (browser.webView.url?.host ?? "Page")
-        minSize = NSSize(width: 825, height: 490)
+        super.init(frame: NSRect(x: 0, y: 0, width: 920, height: 370))
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Developer Tools")
         networkView.sizingOptions = []
         elementsView.sizingOptions = []
         network.onDocumentChange = { [weak self] in self?.resetDocument() }
         network.onDocumentReady = { [weak self] in
             guard let self else { return }
-            self.title = "Developer Tools · " + (self.browser?.webView.url?.host ?? "Page")
-            if self.section == .overview || self.section == .elements { self.refreshContent() }
+            self.consoleCapture.attach()
+            if self.mode != .minimized && (self.section == .overview || self.section == .elements) {
+                self.refreshContent()
+            }
         }
-        network.onErrors = { [weak self] errors in
-            self?.appendConsole(errors.map { "Error: " + $0 }.joined(separator: "\n") + "\n")
+        consoleCapture.start(on: browser.webView) { [weak self] text in self?.appendConsole(text) }
+        network.onClose = { [weak self] in
+            self?.consoleCapture.stop()
+            self?.elements.clear()
         }
-        isReleasedWhenClosed = false
+        configure(minimizeButton, "minus", "Minimize Developer Tools", #selector(minimize))
+        configure(maximizeButton, "arrow.up.left.and.arrow.down.right", "Maximize Developer Tools", #selector(maximize))
+        configure(closeButton, "xmark", "Close Developer Tools", #selector(dismiss))
+        compactSections.addItems(withTitles: (0..<sections.segmentCount).compactMap { sections.label(forSegment: $0) })
+        compactSections.target = self
+        compactSections.action = #selector(chooseSection)
+        compactSections.controlSize = .small
+        sections.controlSize = .small
+        refresh.controlSize = .small
         sections.target = self
         sections.action = #selector(changeSection)
         refresh.target = self
         refresh.action = #selector(refreshContent)
-        capture.target = self
-        capture.action = #selector(toggleCapture)
-        capture.toolTip = "Wrap console methods for this document. Messages may include sensitive data."
-        let header = NSStackView(views: [sections, NSView(), capture, refresh])
+        status.sizingOptions = []
+        for view in [sections, compactSections, refresh, status, minimizeButton, maximizeButton, closeButton] as [NSView] {
+            addSubview(view)
+        }
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         output.isEditable = false
@@ -80,22 +105,114 @@ final class DeveloperTools: NSPanel, NSTextFieldDelegate {
         run.action = #selector(runScript)
         consoleRow.addArrangedSubview(editor)
         consoleRow.addArrangedSubview(run)
-        let views: [NSView] = [header, scroll, networkView, elementsView, consoleRow]
-        let stack = NSStackView(views: views)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
-        for view in views {
-            view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
+        contentView.frame = bounds.insetBy(dx: 8, dy: 8)
+        contentView.orientation = .vertical
+        contentView.alignment = .leading
+        for view in [scroll, networkView, elementsView, consoleRow] as [NSView] {
+            contentView.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: contentView.widthAnchor).isActive = true
         }
-        contentView = stack
-        center()
+        addSubview(contentView)
         show(.overview)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private func configure(_ button: NSButton, _ symbol: String, _ label: String, _ action: Selector) {
+        button.isBordered = false
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        button.contentTintColor = .secondaryLabelColor
+        button.symbolConfiguration = .init(pointSize: 12, weight: .medium)
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.target = self
+        button.action = action
+    }
+
+    override func layout() {
+        super.layout()
+        let top = bounds.height - Self.barHeight
+        let compact = bounds.width < 500
+        let minimized = mode == .minimized
+        let controls = [minimizeButton, maximizeButton, closeButton]
+        let right = bounds.width - 6 - CGFloat(controls.count * 26)
+        for (index, button) in controls.enumerated() {
+            button.frame = NSRect(x: right + CGFloat(index * 26), y: top + 5, width: 26, height: 26)
+        }
+        status.isHidden = !minimized
+        sections.isHidden = compact || minimized
+        compactSections.isHidden = !compact || minimized
+        refresh.isHidden = minimized || section == .network
+        contentView.isHidden = minimized
+        if minimized {
+            status.frame = NSRect(x: 10, y: top, width: max(0, right - 16), height: Self.barHeight)
+            return
+        }
+        let picker: NSControl = compact ? compactSections : sections
+        picker.sizeToFit()
+        picker.setFrameOrigin(NSPoint(x: 8, y: top + floor((Self.barHeight - picker.frame.height) / 2)))
+        refresh.sizeToFit()
+        refresh.setFrameOrigin(NSPoint(x: right - refresh.frame.width - 6,
+                                       y: top + floor((Self.barHeight - refresh.frame.height) / 2)))
+        contentView.frame = NSRect(x: 8, y: 8, width: max(0, bounds.width - 16), height: max(0, top - 8))
+    }
+
+    @objc func minimize() {
+        setMode(mode == .minimized ? .docked : .minimized)
+    }
+
+    @objc func maximize() {
+        setMode(mode == .maximized ? .docked : .maximized)
+    }
+
+    func restore() { setMode(.docked) }
+
+    private func setMode(_ next: Mode) {
+        guard next != mode else { return }
+        let wasMinimized = mode == .minimized
+        mode = next
+        let minimized = next == .minimized
+        let maximized = next == .maximized
+        configure(minimizeButton, minimized ? "chevron.up" : "minus",
+                  minimized ? "Restore Developer Tools" : "Minimize Developer Tools", #selector(minimize))
+        configure(maximizeButton, maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                  maximized ? "Restore Developer Tools" : "Maximize Developer Tools", #selector(maximize))
+        needsLayout = true
+        superview?.needsLayout = true
+        superview?.layoutSubtreeIfNeeded()
+        // Minimize changes presentation only. The recorder and Console stay
+        // attached to the same web view, even across a reload.
+        if minimized {
+            elements.suspend()
+            window?.makeFirstResponder(browser?.webView)
+            return
+        }
+        if wasMinimized { changeSection() }
+        if maximized, let responder = window?.firstResponder as? NSView, !responder.isDescendant(of: self) {
+            window?.makeFirstResponder(section == .console ? editor : nil)
+        }
+    }
+
+    @objc private func dismiss() {
+        let parent = window
+        close()
+        parent?.makeFirstResponder(browser?.webView)
+    }
+
+    @objc private func chooseSection() {
+        show(Section(rawValue: compactSections.indexOfSelectedItem) ?? .overview)
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.borderWidth = 0.5
     }
 
     func show(_ section: Section) {
         sections.selectedSegment = section.rawValue
-        changeSection()
+        if mode == .minimized { restore() } else { changeSection() }
     }
 
     var section: Section { Section(rawValue: sections.selectedSegment) ?? .overview }
@@ -103,17 +220,22 @@ final class DeveloperTools: NSPanel, NSTextFieldDelegate {
     @objc private func changeSection() {
         request += 1
         let console = section == .console
+        if !console, editor.currentEditor() != nil {
+            window?.makeFirstResponder(mode == .maximized ? nil : browser?.webView)
+        }
         consoleRow.isHidden = !console
-        capture.isHidden = !console
         scroll.isHidden = !console && section != .overview
         networkView.isHidden = section != .network
         elementsView.isHidden = section != .elements
-        refresh.isHidden = section == .network
+        if section != .elements { elements.suspend() }
+        compactSections.selectItem(at: sections.selectedSegment)
+        needsLayout = true
         refresh.title = console ? "Clear" : "Refresh"
         if console {
             output.string = transcript
             run.isEnabled = true
-            makeFirstResponder(editor)
+            layoutSubtreeIfNeeded()
+            window?.makeFirstResponder(editor)
         } else { refreshContent() }
     }
 
@@ -123,33 +245,21 @@ final class DeveloperTools: NSPanel, NSTextFieldDelegate {
         case .elements: elements.refresh()
         case .network: break
         case .console:
-            clearConsole()
-            if capture.state == .on { captureConsole(true) }
+            consoleCapture.clear()
+            transcript = ""
+            output.string = ""
         }
-    }
-
-    @objc private func toggleCapture() {
-        captureConsole(capture.state == .on)
-    }
-
-    func captureConsole(_ enabled: Bool) {
-        capture.state = enabled ? .on : .off
-        guard enabled, let browser else { consoleCapture.stop(); return }
-        consoleCapture.start(on: browser.webView) { [weak self] text in self?.appendConsole(text) }
     }
 
     @objc private func runScript() {
         guard run.isEnabled, !editor.stringValue.isEmpty else { return }
         let source = editor.stringValue
-        if source != history.last, source.utf8.count <= 16_384 {
-            history.append(source)
-            if history.count > 100 { history.removeFirst() }
-        }
+        if source != history.last { history.append(source) }
         position = history.count
         draft = ""
         editor.stringValue = ""
         evaluate(source, console: true)
-        makeFirstResponder(editor)
+        window?.makeFirstResponder(editor)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
@@ -188,42 +298,36 @@ final class DeveloperTools: NSPanel, NSTextFieldDelegate {
                 self.run.isEnabled = true
                 self.appendConsole("› " + source + "\n" + value + "\n\n")
             } else {
-                self.output.string = String(value.prefix(500_000))
+                self.output.string = value
                 self.output.scrollToBeginningOfDocument(nil)
             }
         }
     }
 
     private func appendConsole(_ text: String) {
-        transcript = String((transcript + text).suffix(200_000))
-        guard section == .console else { return }
-        output.string = transcript
+        transcript += text
+        guard section == .console, mode != .minimized else { return }
+        output.textStorage?.append(NSAttributedString(string: text, attributes: output.typingAttributes))
         output.scrollToEndOfDocument(nil)
     }
 
-    private func clearConsole() {
+    private func resetDocument() {
         request += 1
-        transcript = ""
+        run.isEnabled = true
+        appendConsole("\n— Navigation —\n")
+        elements.clear()
+    }
+
+    func close() {
+        request += 1
+        network.close()
         history.removeAll()
-        position = 0
-        draft = ""
+        transcript = ""
         output.string = ""
         editor.abortEditing()
         editor.stringValue = ""
-        run.isEnabled = true
-    }
-
-    private func resetDocument() {
-        captureConsole(false)
-        clearConsole()
-        elements.clear()
-        title = "Developer Tools"
-    }
-
-    override func close() {
-        network.close()
-        resetDocument()
-        super.close()
+        onClose?()
+        onClose = nil
     }
 
     private static let overview = #"""
@@ -232,7 +336,7 @@ final class DeveloperTools: NSPanel, NSTextFieldDelegate {
       const ms = v => v > 0 ? Math.round(v) + ' ms' : '—';
       return [
         'Origin           ' + location.origin,
-        'Title            ' + document.title.slice(0, 512),
+        'Title            ' + document.title,
         'Document         ' + document.contentType + ' · ' + document.characterSet,
         'Secure context   ' + window.isSecureContext,
         'Viewport         ' + innerWidth + ' × ' + innerHeight + ' @' + devicePixelRatio + 'x',
@@ -248,18 +352,41 @@ final class DeveloperTools: NSPanel, NSTextFieldDelegate {
     """#
 }
 
+private struct DeveloperStatus: View {
+    let log: NetworkRecorder
+    let restore: () -> Void
+
+    var body: some View {
+        Button(action: restore) {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.up")
+                Text("Developer Tools").fontWeight(.medium)
+                Circle().fill(log.recording ? Color.red : Color.secondary).frame(width: 7, height: 7)
+                Text(log.recording ? "\(log.entries.count) requests" : "Network paused")
+                    .foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+            }
+            .font(.system(size: 12)).lineLimit(1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Restore Developer Tools")
+    }
+}
+
 extension WorkspaceWindowController {
     @objc func showDeveloperTools() {
         guard let browser = model.browser else { return }
-        if developerPanel?.isVisible != true {
-            developerPanel?.close()
-            developerPanel = DeveloperTools(browser: browser)
+        if let developerPanel {
+            if developerPanel.mode == .minimized { developerPanel.restore() }
+        } else {
+            workspace.dock(DeveloperTools(browser: browser))
         }
-        developerPanel?.makeKeyAndOrderFront(nil)
     }
 
     @objc func showNetwork() {
-        showDeveloperTools()
+        if developerPanel == nil { showDeveloperTools() }
         developerPanel?.show(.network)
     }
 

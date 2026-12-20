@@ -2,27 +2,27 @@ import Observation
 import WebKit
 
 /// Owned by one developer panel. Only the inspected view can receive the
-/// optional main-frame probe; no profile-wide scripts or message handlers.
+/// main-frame probe; no profile-wide scripts or message handlers.
 @MainActor @Observable
 final class NetworkRecorder {
-    static let capacity = 500
     private(set) var entries: [NetworkEntry] = []
     private(set) var recording = true
-    private(set) var apiOrigin: String?
     private(set) var notice: String?
     var preserveLog = false
     var onDocumentChange: (() -> Void)?
     var onDocumentReady: (() -> Void)?
-    var onErrors: (([String]) -> Void)?
+    var onClose: (() -> Void)?
     @ObservationIgnored private weak var browser: BrowserSession?
     @ObservationIgnored private var worker: Task<Void, Never>?
     private var generation = UUID()
     private var key = UUID().uuidString
     private var probeKey = UUID().uuidString
     private var installedScript: WKUserScript?
-    private(set) var probeStarted: Double?
+    private var probeStarted: Double?
     private var documentID: UUID?
-    private var currentStart = 0
+    @ObservationIgnored private var apiRows: [String: Int] = [:]
+    // Keyed by source and request URL so each lookup scans only potential partners.
+    @ObservationIgnored private var unmatched: [String: Set<Int>] = [:]
     private var nextRequest: NetworkEntry?
     private var provisional = false
 
@@ -30,18 +30,6 @@ final class NetworkRecorder {
         self.browser = browser
         browser.network = self
         startSampling()
-    }
-
-    var origin: String? {
-        guard let url = browser?.webView.url, url.isWebAddress,
-              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        parts.path = ""
-        parts.query = nil
-        parts.fragment = nil
-        if (parts.scheme == "https" && parts.port == 443) || (parts.scheme == "http" && parts.port == 80) {
-            parts.port = nil
-        }
-        return parts.string
     }
 
     func reload() { browser?.webView.reloadFromOrigin() }
@@ -57,17 +45,9 @@ final class NetworkRecorder {
         }
     }
 
-    func captureAPI(_ enabled: Bool) {
-        guard enabled != (apiOrigin != nil) else { return }
-        if !enabled { removeProbe() }
-        notice = nil
-        apiOrigin = enabled ? origin : nil
-        if enabled && recording { installProbe() }
-    }
-
     func clear() {
         stopSampling(keepProbe: true)
-        if apiOrigin != nil {
+        if installedScript != nil {
             browser?.webView.callAsyncJavaScript("window[key]?.clear()", arguments: ["key": probeKey],
                                                 in: nil, in: .page, completionHandler: nil)
         }
@@ -79,7 +59,7 @@ final class NetworkRecorder {
         entries.removeAll()
         nextRequest = nil
         documentID = nil
-        currentStart = 0
+        resetMatches()
         notice = nil
     }
 
@@ -87,26 +67,27 @@ final class NetworkRecorder {
         stopSampling()
         resetLog()
         recording = false
-        apiOrigin = nil
         browser?.network = nil
         browser = nil
         onDocumentChange = nil
         onDocumentReady = nil
-        onErrors = nil
+        onClose?()
+        onClose = nil
     }
 
     // MARK: Main frame (WKNavigationDelegate)
 
     func willNavigate(_ request: URLRequest) {
-        guard recording, let url = NetworkEntry.sanitized(request.url) else { nextRequest = nil; return }
+        guard recording, let url = NetworkEntry.requestURL(request.url) else { nextRequest = nil; return }
         var entry = NetworkEntry(url: url, type: "navigation", start: NetworkEntry.now())
         entry.method = request.httpMethod
         entry.requestHeaders = NetworkEntry.headers(request.allHTTPHeaderFields)
+        entry.setPayload(request.httpBody)
         nextRequest = entry
     }
 
     func started() {
-        // Keep the origin-guarded document-start script armed for reloads.
+        // Keep the document-start script armed for the next page in this pane.
         stopSampling(keepProbe: true)
         probeStarted = nil
         provisional = true
@@ -114,32 +95,33 @@ final class NetworkRecorder {
         let next = nextRequest
         nextRequest = nil
         if recording && !preserveLog { entries.removeAll() }
-        currentStart = entries.count
+        resetMatches()
         documentID = nil
         if recording, let next {
             documentID = next.id
-            append(next)
+            entries.append(next)
         }
         onDocumentChange?()
     }
 
     func response(_ response: URLResponse) {
         guard let response = response as? HTTPURLResponse, let index = documentIndex,
-              let url = NetworkEntry.sanitized(response.url) else { return }
-        if entries[index].url != url {
+              let url = NetworkEntry.requestURL(response.url) else { return }
+        if !entries[index].matchesURL(url) {
             entries[index].redirects.append(entries[index].url)
             entries[index].url = url
             entries[index].requestHeaders = [:]
             entries[index].method = nil
+            entries[index].payload = nil
+            entries[index].payloadEncoding = nil
         }
         entries[index].status = response.statusCode
-        entries[index].responseHeaders = NetworkEntry.headers(response.allHeaderFields as? [String: String])
+        entries[index].responseHeaders = NetworkEntry.headers(response.allHeaderFields)
     }
 
     func committed() {
         provisional = false
         nextRequest = nil
-        if apiOrigin != origin { captureAPI(false) }
         startSampling()
     }
 
@@ -165,12 +147,9 @@ final class NetworkRecorder {
         return entries.firstIndex { $0.id == documentID }
     }
 
-    private func append(_ item: NetworkEntry) {
-        if entries.count >= Self.capacity {
-            entries.removeFirst()
-            currentStart = max(0, currentStart - 1)
-        }
-        entries.append(item)
+    private func resetMatches() {
+        apiRows.removeAll()
+        unmatched.removeAll()
     }
 
     private func finishPending() {
@@ -181,11 +160,10 @@ final class NetworkRecorder {
         documentID = nil
     }
 
-    // MARK: Resource Timing + optional page instrumentation
+    // MARK: Resource Timing + Fetch/XHR instrumentation
 
     private struct Batch: Decodable {
         let samples: [ResourceSample]
-        let errors: [String]
     }
 
     private static let probe = Bundle.main.url(forResource: "NetworkProbe", withExtension: "js")
@@ -194,17 +172,17 @@ final class NetworkRecorder {
     private func startSampling(backfill: Bool = true) {
         guard recording, !provisional, let view = browser?.webView else { return }
         worker?.cancel()
-        // Queue the observer synchronously before the caller can start a
-        // new request. Native and WebKit clocks have different precision.
+        notice = nil
+        // Queue both observers before the caller can start a new request.
         view.callAsyncJavaScript(Self.timing, arguments: ["key": key, "prime": true, "backfill": backfill],
                                  in: nil, in: .defaultClient, completionHandler: nil)
-        if apiOrigin != nil { installProbe() }
+        installProbe(in: view)
         let token = generation
         worker = Task { [weak self] in
             while !Task.isCancelled {
                 guard let view = self?.browser?.webView, self?.generation == token, let key = self?.key else { return }
                 do {
-                    if self?.apiOrigin != nil { await self?.readProbe(view) }
+                    if self?.probeStarted != nil { await self?.readProbe(view) }
                     guard self?.generation == token else { return }
                     let result = try await view.callAsyncJavaScript(Self.timing, arguments: [
                         "key": key, "prime": false, "backfill": backfill
@@ -213,7 +191,6 @@ final class NetworkRecorder {
                     if let json = result as? String {
                         let batch = try JSONDecoder().decode(Batch.self, from: Data(json.utf8))
                         self?.receive(batch.samples)
-                        if !batch.errors.isEmpty { self?.onErrors?(batch.errors) }
                     }
                 } catch {
                     if self?.generation == token { self?.notice = "Some page diagnostics are unavailable." }
@@ -223,28 +200,27 @@ final class NetworkRecorder {
         }
     }
 
-    private func installProbe() {
-        guard let origin = apiOrigin, let probe = Self.probe, let view = browser?.webView else {
-            captureAPI(false)
-            notice = "API probe unavailable. Rebuild Corpus with its resources."
+    private func installProbe(in view: WKWebView) {
+        guard let probe = Self.probe else {
+            notice = "Fetch/XHR capture unavailable. Rebuild Corpus with its resources."
             return
         }
-        let args: [String: Any] = ["key": probeKey, "origin": origin, "allowed": Array(NetworkEntry.allowed)]
+        let args = ["key": probeKey]
         if installedScript == nil, let data = try? JSONSerialization.data(withJSONObject: args) {
-            // Use serialized arguments, never interpolate a page URL as code.
-            let source = "(({key, origin, allowed}) => {\n\(probe)\n})(\(String(decoding: data, as: UTF8.self)))"
+            let source = "(({key}) => {\n\(probe)\n})(\(String(decoding: data, as: UTF8.self)))"
             let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
             view.configuration.userContentController.addUserScript(script)
             installedScript = script
         }
+        // Register for future navigations even if the current page is blank.
+        // On a new document this acknowledges the early probe without draining it.
+        guard view.url?.isWebAddress == true else { return }
         let id = probeKey, token = generation
-        // Also attach to an already loaded document. On reload this only
-        // acknowledges the early probe; it must not drain its queued requests.
         view.callAsyncJavaScript(probe, arguments: args, in: nil, in: .page) { [weak self] result in
             guard let self, self.probeKey == id, self.generation == token else { return }
             guard let start = try? result.get() as? Double, start.isFinite, start > 0 else {
-                self.captureAPI(false)
-                self.notice = "Could not install API Details in this document."
+                self.probeStarted = nil
+                self.notice = "Could not capture Fetch/XHR in this document."
                 return
             }
             self.probeStarted = start
@@ -254,17 +230,24 @@ final class NetworkRecorder {
     private func readProbe(_ view: WKWebView) async {
         let id = probeKey, token = generation
         do {
-            let result = try await view.callAsyncJavaScript("return window[key]?.drain()", arguments: ["key": id],
-                                                           in: nil, contentWorld: .page)
-            guard id == probeKey, token == generation else { return }
-            guard let json = result as? String, json.utf8.count <= 3_000_000 else {
-                captureAPI(false)
-                notice = "API Details stopped. The page no longer provides capture data."
-                return
+            var data = Data()
+            while !Task.isCancelled {
+                let result = try await view.callAsyncJavaScript("return window[key]?.drain()", arguments: ["key": id],
+                                                               in: nil, contentWorld: .page)
+                guard id == probeKey, token == generation else { return }
+                guard let packet = result as? [String: Any], let part = packet["part"] as? String else {
+                    probeStarted = nil
+                    notice = "This page no longer provides Fetch/XHR data."
+                    return
+                }
+                data.append(contentsOf: part.utf8)
+                if packet["continued"] as? Bool == true { continue }
+                receive(try JSONDecoder().decode([APISample].self, from: data))
+                guard packet["more"] as? Bool == true else { return }
+                data.removeAll()
             }
-            receive(try JSONDecoder().decode([APISample].self, from: Data(json.utf8)))
         } catch {
-            if id == probeKey { notice = "This page did not provide API details." }
+            if id == probeKey, token == generation { notice = "This page did not provide Fetch/XHR data." }
         }
     }
 
@@ -274,7 +257,6 @@ final class NetworkRecorder {
             content.removeScript(script)
             installedScript = nil
         }
-        guard apiOrigin != nil else { return }
         browser?.webView.callAsyncJavaScript("window[key]?.close();", arguments: ["key": probeKey],
                                              in: nil, in: .page, completionHandler: nil)
         probeKey = UUID().uuidString
@@ -295,17 +277,35 @@ final class NetworkRecorder {
     // Pair each JS operation with at most one timing in this document.
     // Repeated URLs remain distinct, including requests in the same tick.
     private func match(url: URL, type: String, start: Double, needsTiming: Bool) -> Int? {
-        entries.indices.dropFirst(currentStart).filter { index in
+        let key = (needsTiming ? "api:" : "timing:") + url.absoluteString.prefix { $0 != "#" }
+        return unmatched[key]?.filter { index in
             let row = entries[index]
-            return row.url == url && row.type == type && abs(row.start - start) < 100
+            return row.type == type && abs(row.start - start) < 100 && row.matchesURL(url)
                 && (needsTiming ? row.timing == nil : row.apiID == nil)
         }.min { abs(entries[$0].start - start) < abs(entries[$1].start - start) }
+    }
+
+    private func store(_ entry: NetworkEntry, at index: Int?) {
+        let position = index ?? entries.count
+        if let index { entries[index] = entry } else { entries.append(entry) }
+        guard entry.category == "Fetch/XHR" else { return }
+        if let id = entry.apiID { apiRows[id] = position }
+        let url = entry.url.absoluteString.prefix { $0 != "#" }
+        if entry.apiID == nil || entry.timing == nil {
+            let key = (entry.apiID == nil ? "timing:" : "api:") + url
+            unmatched[key, default: []].insert(position)
+        } else {
+            for key in ["api:" + url, "timing:" + url] {
+                unmatched[key]?.remove(position)
+                if unmatched[key]?.isEmpty == true { unmatched[key] = nil }
+            }
+        }
     }
 
     func receive(_ samples: [ResourceSample]) {
         guard recording else { return }
         for sample in samples {
-            guard let url = NetworkEntry.sanitized(URL(string: sample.url)) else { continue }
+            guard let url = NetworkEntry.requestURL(URL(string: sample.url)) else { continue }
             let doc = sample.type == "navigation"
             let index = doc ? documentIndex : match(url: url, type: sample.type, start: sample.start, needsTiming: true)
             var entry = index.map { entries[$0] } ?? NetworkEntry(url: url, type: sample.type, start: sample.start)
@@ -315,33 +315,34 @@ final class NetworkRecorder {
             entry.start = sample.start
             if sample.duration > 0 || !doc { entry.duration = sample.duration }
             if entry.status == nil { entry.status = sample.status }
-            if let index { entries[index] = entry } else { append(entry) }
+            store(entry, at: index)
         }
     }
 
     private func receive(_ samples: [APISample]) {
-        guard recording, let apiOrigin else { return }
+        guard recording else { return }
         for sample in samples {
-            guard let url = NetworkEntry.sanitized(URL(string: sample.url)),
-                  ["fetch", "xmlhttprequest"].contains(sample.type),
-                  abs(NetworkEntry.now() - sample.start) < 86_400_000 else { continue }
+            guard let url = NetworkEntry.requestURL(URL(string: sample.url)),
+                  ["fetch", "xmlhttprequest"].contains(sample.type), sample.start.isFinite else { continue }
             let id = probeKey + ":" + String(sample.id)
-            let index = entries.indices.dropFirst(currentStart).last { entries[$0].apiID == id }
+            let index = apiRows[id]
                 ?? match(url: url, type: sample.type, start: sample.start, needsTiming: false)
             var entry = index.map { entries[$0] } ?? NetworkEntry(url: url, type: sample.type, start: sample.start)
+            if url.fragment != nil { entry.url = url }
             entry.apiID = id
-            entry.method = String(sample.method.prefix(24)).uppercased()
+            entry.method = sample.method
             entry.status = sample.status ?? entry.status
             entry.duration = entry.timing?.duration ?? sample.duration
-            entry.failure = sample.failure.map { String($0.prefix(128)) }
-            let local = url.absoluteString.hasPrefix(apiOrigin + "/")
-            entry.requestHeaders = local ? NetworkEntry.headers(sample.request) : [:]
+            entry.failure = sample.failure
+            entry.requestHeaders = NetworkEntry.headers(sample.request)
             entry.responseHeaders = NetworkEntry.headers(sample.response)
-            entry.payload = local ? sample.payload.map { String($0.prefix(16_400)) } : nil
-            entry.payloadState = local ? sample.payloadState : "crossOrigin"
+            entry.payload = sample.payload
+            entry.payloadEncoding = sample.payloadEncoding
+            entry.previewEncoding = sample.previewEncoding
+            entry.payloadState = sample.payloadState
             entry.previewState = sample.previewState
-            entry.preview = sample.preview.map { String($0.prefix(16_400)) }
-            if let index { entries[index] = entry } else { append(entry) }
+            entry.preview = sample.preview
+            store(entry, at: index)
         }
     }
 }

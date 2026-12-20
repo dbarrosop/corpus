@@ -15,22 +15,22 @@ struct NetworkEntry: Identifiable {
     var responseHeaders: [String: String] = [:]
     var payload: String?
     var preview: String?
+    var payloadEncoding: String?
+    var previewEncoding: String?
     var apiID: String?
     var wasObservedDuringCapture = false
     var payloadState: String?
     var previewState: String?
 
-    func missingBody(response: Bool, apiEnabled: Bool) -> String {
+    func missingBody(response: Bool) -> String {
         guard category == "Fetch/XHR" else {
-            return "This is a browser-managed \(type) load. API Details only captures Fetch and XHR. Use Safari Web Inspector for this resource."
+            return "This is a browser-managed \(type) load. WebKit did not expose this body. Use Safari Web Inspector for this resource."
         }
         guard apiID != nil else {
             if wasObservedDuringCapture {
-                return "WebKit reported timing only. The request may have used a worker or a cached API. Reload with API Details on and try again."
+                return "WebKit reported timing only. The request may have used a worker or a cached API. Reload the page and try again."
             }
-            return apiEnabled
-                ? "This request predates API capture. Repeat the action or reload the page to capture a new request."
-                : "This request was recorded without API Details. Turn it on and repeat the action."
+            return "This request predates capture. Repeat the action or reload the page to capture a new request."
         }
         if response {
             if let failure { return failure }
@@ -40,23 +40,41 @@ struct NetworkEntry: Identifiable {
             case "reading": return "Reading the response…"
             case "empty": return "This response has no body."
             case "opaque": return "WebKit returned an opaque response. The page cannot read its body."
-            case "stream": return "Live event streams are not previewed."
-            case "large": return "This JSON response is too large to preview."
-            case "busy": return "Too many concurrent previews. Repeat the request when traffic slows."
-            case "unsupported": return "No text preview for this response type (\(responseHeaders["content-type"] ?? "unknown"))."
             default: return "The browser did not provide a readable response body."
             }
         }
         if method == "GET" || method == "HEAD" || payloadState == "empty" { return "This request has no payload." }
-        if payloadState == "crossOrigin" { return "Request bodies sent to another origin are not captured." }
-        if payloadState == "request" { return "The body belongs to a Request stream. Corpus does not consume it." }
-        return "Only text and URL-encoded request payloads can be previewed."
+        if payloadState == "reading" { return "Reading the request body…" }
+        if payloadState == "stream" { return "The page supplied a live upload stream." }
+        return "WebKit did not provide the request body."
     }
     var redirects: [URL] = []
 
-    var name: String { url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent }
+    mutating func setPayload(_ data: Data?) {
+        guard let data else { return }
+        if let text = String(data: data, encoding: .utf8), !text.contains("\0") { payload = text }
+        else { payload = data.base64EncodedString(); payloadEncoding = "base64" }
+    }
+
+    func bodyData(response: Bool) -> Data? {
+        guard let text = response ? preview : payload else { return nil }
+        return (response ? previewEncoding : payloadEncoding) == "base64" ? Data(base64Encoded: text) : Data(text.utf8)
+    }
+
+    var name: String {
+        let path = url.lastPathComponent.isEmpty ? "/" : url.lastPathComponent
+        return path + (url.query(percentEncoded: true).map { "?" + $0 } ?? "")
+    }
+    var queryItems: [URLQueryItem] {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    }
     var domain: String { url.host ?? "" }
     var failed: Bool { failure != nil || (status ?? 0) >= 400 }
+    // Highlight redirects and informational responses without classifying them as errors.
+    var shouldHighlight: Bool {
+        if let status, !(200..<300).contains(status) { return true }
+        return failure != nil
+    }
     var statusText: String {
         if failure != nil { return "Failed" }
         if let status { return String(status) }
@@ -87,28 +105,26 @@ struct NetworkEntry: Identifiable {
         return search.split(whereSeparator: \.isWhitespace).allSatisfy { haystack.localizedCaseInsensitiveContains($0) }
     }
 
-    static func sanitized(_ url: URL?) -> URL? {
-        guard let url, url.isWebAddress, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        parts.query = nil
-        parts.fragment = nil
-        guard let clean = parts.url, clean.absoluteString.utf8.count <= 4096 else { return nil }
-        return clean
+    static func requestURL(_ url: URL?) -> URL? {
+        guard let url, url.isWebAddress else { return nil }
+        return url
     }
 
-    // Apply this allow-list both in the probe and again on native receipt.
-    // Avoid Cookie, credentials, Referer, redirect URLs and arbitrary tokens.
-    static let allowed: Set<String> = [
-        "accept", "accept-encoding", "accept-language", "accept-ranges", "age", "allow",
-        "access-control-allow-origin", "cache-control", "connection", "content-encoding",
-        "content-language", "content-length", "content-range", "content-type", "date",
-        "expires", "last-modified", "origin", "pragma", "priority", "retry-after", "server",
-        "strict-transport-security", "transfer-encoding", "user-agent", "vary", "x-content-type-options"
-    ]
+    // Fragments can appear in the page URL but aren't sent over HTTP.
+    // Queries, on the other hand, distinguish otherwise identical requests.
+    func matchesURL(_ other: URL) -> Bool {
+        if url == other { return true }
+        guard url.fragment != nil || other.fragment != nil else { return false }
+        return url.absoluteString.prefix { $0 != "#" } == other.absoluteString.prefix { $0 != "#" }
+    }
 
-    static func headers(_ values: [String: String]?) -> [String: String] {
+    static func headers(_ values: [AnyHashable: Any]?) -> [String: String] {
         var result: [String: String] = [:]
-        for (key, value) in values ?? [:] where allowed.contains(key.lowercased()) {
-            result[key.lowercased()] = String(value.prefix(512))
+        for (key, value) in values ?? [:] {
+            guard let name = (key as? String)?.lowercased() else { continue }
+            let text = (value as? [String])?.joined(separator: "\n") ?? String(describing: value)
+            if let previous = result[name] { result[name] = previous + "\n" + text }
+            else { result[name] = text }
         }
         return result
     }
@@ -147,6 +163,8 @@ struct APISample: Decodable {
     let response: [String: String]?
     let payload: String?
     let preview: String?
+    let payloadEncoding: String?
+    let previewEncoding: String?
     let payloadState: String?
     let previewState: String?
 }

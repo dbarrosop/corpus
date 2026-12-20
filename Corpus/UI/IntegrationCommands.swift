@@ -17,9 +17,35 @@ enum TerminalLinks {
         return urls
     }
 
+    private static func quote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     static func curl(for url: URL) -> String {
-        let literal = url.absoluteString.replacingOccurrences(of: "'", with: "'\\''")
-        return "curl --globoff -- '\(literal)'"
+        "curl --globoff -- " + quote(url.absoluteString)
+    }
+
+    static func curl(for row: NetworkEntry) -> String {
+        var command = "curl --globoff"
+        if row.method == "HEAD" { command += " --head" }
+        else if let method = row.method { command += " --request " + quote(method) }
+        for name in row.requestHeaders.keys.sorted() {
+            // curl interprets an -H argument starting with @ as a local file.
+            guard !name.hasPrefix("@"), !name.contains(where: \.isNewline) else { continue }
+            for value in (row.requestHeaders[name] ?? "").components(separatedBy: "\n") {
+                command += " --header " + quote(value.isEmpty ? name + ";" : name + ": " + value)
+            }
+        }
+        if let payload = row.payload {
+            if row.payloadEncoding == "base64" || payload.contains("\0") {
+                let encoded = row.payloadEncoding == "base64" ? payload : Data(payload.utf8).base64EncodedString()
+                command = "printf '%s' " + quote(encoded) + " | base64 -D | " + command + " --data-binary @-"
+            } else {
+                // --data-raw sends a leading @ literally, never as a file name.
+                command += " --data-raw " + quote(payload)
+            }
+        }
+        return command + " -- " + quote(row.url.absoluteString)
     }
 }
 

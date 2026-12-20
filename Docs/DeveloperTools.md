@@ -1,31 +1,46 @@
 # Developer tools
 
-Open **Develop → Developer Tools** (⇧⌘J), or go straight to **Network** (⇧⌘E). The native panel follows the current browser pane through reloads and navigations. Switching panes or layouts, closing the panel or terminating the page process ends the inspection session. Closing the panel discards the log. Private panes use the same explicit tools; clipboard copies and exported files are not private.
+Open **Develop → Developer Tools** (⇧⌘J) or go straight to **Network** (⇧⌘E). The tools dock below the page, beside the sidebar. Network and Console start recording immediately and follow the inspected browser pane through reloads and navigations.
+
+- **Resize:** drag the horizontal divider above the tools. The window remembers the dock height when you minimize, maximize or reopen it.
+- **Minimize (−):** collapse the tools to a bar showing the network request count. Network and Console keep capturing. Click the bar or press ⇧⌘J to restore the previous section. ⇧⌘E restores directly to Network.
+- **Maximize (diagonal arrows):** fill the area beside the sidebar. Click the arrows again to return to the previous height.
+- **Close (×):** stop capture and discard the logs. Switching panes or layouts, or terminating the page process, also ends the inspection session.
+
+Capture stays in memory. Long sessions, large bodies and live streams can use substantial memory. Clear the logs or close the panel to release them. **URLs, headers, bodies, copied commands and HAR files can contain credentials.** Clipboard copies and saved files are not private, even in a private pane.
 
 ## Network
 
-1. Open Network and reload (⌥⌘R) to see the main document request, selected headers and resource timings. Existing pages can backfill only what remains in the browser's timing buffer. The inspector doesn't reissue requests to get missing data.
-2. Click column headings to sort, choose a resource type, or type terms like `POST /api`, a hostname or `404`. **Errors only** shows known HTTP failures and captured errors. The waterfall is relative to the earliest visible request. The pale part of each bar represents time to first byte when available.
-3. Select a request for **Headers**, **Payload**, **Response** and **Timing**. Timing includes DNS, connection, TLS, waiting, download, encoded and decoded sizes where available. TLS is included in connection time. JSON previews can be formatted. Right-click a row to copy the URL or a URL-only cURL command; this is not authenticated request replay.
-4. **Preserve Log** keeps rows when navigating in the same pane. **Pause** stops recording. **Clear** removes the current rows without clearing the page's timing buffer. The log holds at most 500 requests in memory, and bursts beyond the capture queues may be dropped.
-5. **Export HAR** saves the filtered rows as a partial HAR 1.2 file. It omits queries, fragments, cookies, headers and body previews. Hostnames and paths can still identify people or contain secrets; inspect before sharing. Missing methods are marked UNKNOWN. Missing sizes and timings use -1 or zero; phase totals may not cover full duration.
+1. Reproduce the request or reload from origin (⌥⌘R). Existing pages can backfill timings from WebKit’s resource buffer, but not earlier headers or bodies. Corpus never reissues a request to fill in missing data.
+2. Sort by clicking a column heading, filter by resource type, or search for terms like `POST /api`, a query parameter or `404`. Non-2xx statuses and failed requests appear in red. **Errors only** shows HTTP failures and captured errors, not redirects. The waterfall is relative to the earliest visible request. The pale part represents time to first byte when available.
+3. Select a row to inspect **Headers**, **Payload**, **Response** and **Timing**. Timing includes DNS, connection, TLS, waiting, download, encoded and decoded sizes where available. TLS is included in connection time.
+4. **Preserve Log** keeps rows when navigating in the same pane. **Pause** stops Network recording without affecting Console. **Clear** discards the current network log without clearing the page’s timing buffer. Corpus does not evict requests at a fixed row count.
 
-### Inspecting API calls
+### Inspecting requests
 
-For more detail, turn on **API Details** on a trusted HTTP(S) page *before* reproducing the request. This explicitly wraps the top page’s Fetch and XMLHttpRequest APIs. It captures same-origin request headers and string or URL-encoded request bodies. Response previews (up to 16K characters) include text and JSON the page can read, including CORS-readable responses from a separate API origin. No cross-origin request bodies or request headers are collected. Fetch previews read a clone, not the page’s response stream. Opaque responses remain inaccessible. Query strings and fragments are stripped from displayed URLs. The header allow-list excludes authorization, cookies, arbitrary custom headers and referrers.
+**Headers** shows the full URL, decoded query parameters (including repeated names), and all available request and response headers. Right-click a value to copy it. Navigation headers come from WebKit. For Fetch and XHR, the panel shows headers supplied by the page and response headers WebKit lets it read. This includes authorization, cookies and custom headers when exposed. WebKit can add or remove headers before sending, and normally hides browser-managed cookies and Set-Cookie from page scripts.
 
-Bodies can still contain passwords, tokens or personal data. Instrumentation can affect page behavior; the page can detect, alter or bypass it. Turning it off stops future collection; clear the log to discard previous previews. The probe starts immediately for the current page and at document start on same-origin reloads in this pane only. Earlier requests have timings only: repeat the action or reload after turning on capture. Changing origin turns the option off. With Preserve Log on, previous rows remain visible until cleared.
+**Payload** and **Response** show captured bodies without a preview length limit, including cross-origin requests. You can format JSON, copy the original content, or use **Save Body** to write it to a file. Binary content is displayed as Base64 and saved as bytes. Multipart form payloads are reconstructed with a matching boundary. Fetch reads clones, not the page’s original streams. Event streams update as data arrives. A live upload stream supplied directly by the page may not be readable without changing the request.
 
-### Coverage
+### Copy and export
 
-The public WKWebView APIs do not expose a complete browser network trace. The panel combines main-frame navigation delegate events with the main document’s PerformanceObserver and Resource Timing entries in an isolated content world. Data is sampled while the tools are open, not captured by a proxy or a profile-wide user script. Timing rows and API events are paired by document, initiator type, sanitized URL and nearby start time. Simultaneous identical requests may be ambiguous.
+- Right-click a row and choose **Copy as cURL** to copy the captured method, URL, headers and request body as a shell-quoted command. Corpus never runs it. Check it before running or sharing: it can include authentication material and repeat a state-changing request. If WebKit only provided a URL, the command is a GET. Binary bodies use macOS `base64 -D`.
+- **Export HAR** saves the filtered rows in HAR 1.2 format with captured query parameters, headers, cookies, bodies and timings. Binary responses use HAR’s Base64 encoding; binary requests use `postData._encoding`. Select **Omit queries, headers, cookies and bodies** in the save panel for a smaller, redacted archive. Hosts and paths can still identify people or contain secrets. Missing methods are marked UNKNOWN. Missing sizes and timings use -1 or zero; phase totals may not cover full duration.
 
-WebKit may withhold status, size or timing, especially for cross-origin and cached resources. A dash means not available, not necessarily a failure or a cache hit. The panel cannot show all redirect hops, automatic headers, worker and iframe traffic, WebSocket frames, binary bodies or every early/failed request. For deeper inspection, enable developer features under **Safari → Settings → Advanced**, allow Web Inspector for the Corpus page (⌥⌘I), then select the page under Safari’s **Develop** menu for this Mac. Disable access again when finished.
+## Console
 
-## Other tabs
+Console captures new messages and uncaught errors as soon as the tools open, including at document start on subsequent pages. It keeps output and command history across navigation. **Clear** removes output, not command history. Run JavaScript in the current page with Return or **Run**. Use ↑/↓ to recall commands.
 
-- **Overview:** refresh a snapshot of document, viewport, security and navigation metrics.
-- **Elements:** browse an indented DOM snapshot or enter a CSS selector and press Return. Select an element for its dimensions, common computed styles or HTML. The list is limited to 1,000 matches and HTML to 50,000 characters. Refresh after dynamic page changes.
-- **Console:** run JavaScript in the actual page with Return or Run. Use ↑/↓ for this document’s command history. Only run code you trust. While recording, the isolated observer also collects available uncaught page errors. **Capture Console** optionally wraps log, info, warn, error and debug for this document. It records new messages, not earlier ones, and shows placeholders instead of invoking object getters. Navigation clears the console, command history and element snapshot and stops console wrapping.
+Objects are snapshots of their own properties at log time, not live references. Nested objects, arrays, maps, sets and circular references are represented in the output. Accessors are labeled rather than invoked.
 
-No native script message handler, terminal access, private WebKit inspector selector or persistent diagnostics database is used.
+## Elements and Overview
+
+**Elements** follows DOM mutations while open. Enter a CSS selector and press Return to list matching elements. Select a node to inspect its dimensions, all computed properties reported by WebKit, or its full outer HTML. Filter computed properties by name or value. **Edit Inline CSS** edits the element’s style attribute; **Edit HTML** replaces its outer HTML. Apply with ⌘Return or cancel. Changes affect the live document, not the site’s source files, and the site may overwrite them.
+
+**Overview** shows document, viewport, security and navigation metrics. Use **Refresh** for a new snapshot.
+
+## WebKit coverage
+
+The panel combines main-frame navigation events, Resource Timing and instrumentation of the top page’s Fetch, XMLHttpRequest and console APIs. The page can detect, alter or bypass instrumentation. Timing rows and API events are paired by document, initiator type, request URL (including the query, ignoring the fragment) and nearby start time. Simultaneous identical requests may be ambiguous.
+
+WebKit can withhold status, size, timing, browser-added headers and opaque response bodies. A dash means not available, not necessarily a failure or a cache hit. The panel cannot show all redirect hops, worker and iframe traffic, WebSocket frames or every early or failed request. CORS still applies. For engine-level inspection, enable developer features under **Safari → Settings → Advanced**, allow Web Inspector for the Corpus page (⌥⌘I), then select the page under Safari’s **Develop** menu for this Mac.

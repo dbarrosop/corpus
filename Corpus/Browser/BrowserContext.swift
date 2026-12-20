@@ -18,7 +18,7 @@ final class BrowserContext {
     let downloads = Downloads()
     let extensions: (any BrowserExtensions)?
     private(set) var profile: BrowserProfile
-    // Per-view scripts (e.g. opt-in Network capture) must not affect other
+    // Per-view scripts (e.g. Network capture) must not affect other
     // tabs or popups. Only content blocking rules are shared by the profile.
     private let controllers = NSHashTable<WKUserContentController>.weakObjects()
     private var installed: WKContentRuleList?

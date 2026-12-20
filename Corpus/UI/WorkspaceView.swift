@@ -7,6 +7,9 @@ final class WorkspaceView: NSView {
     static let gutter: CGFloat = 8
 
     let canvas = PaneCanvas()
+    private(set) var developerTools: DeveloperTools?
+    private let toolsDivider = ResizeHandle(sideBySide: false)
+    private var toolsHeight: CGFloat = 370
     let findBar = FindBar(frame: NSRect(x: 0, y: 0, width: 420, height: 40))
     private let background = NSVisualEffectView()
     private let tint = TintView()
@@ -36,6 +39,15 @@ final class WorkspaceView: NSView {
         sidebar.addSubview(host)
         addSubview(sidebar)
         addSubview(canvas)
+        addSubview(toolsDivider)
+        toolsDivider.isHidden = true
+        toolsDivider.setAccessibilityLabel("Resize Developer Tools")
+        toolsDivider.drag = { [weak self] point in
+            guard let self, developerTools?.mode == .docked else { return }
+            let proposed = point.y - Self.gutter * 1.5
+            toolsHeight = dockHeight(proposed, available: canvas.frame.maxY - Self.gutter)
+            needsLayout = true
+        }
         addSubview(findBar)
         addSubview(divider)
         divider.showsGrabber = false
@@ -48,6 +60,48 @@ final class WorkspaceView: NSView {
         canvas.onResize = { id, fraction in model.resize(id, fraction: fraction) }
     }
     required init?(coder: NSCoder) { nil }
+
+    func dock(_ tools: DeveloperTools) {
+        developerTools?.close()
+        developerTools = tools
+        addSubview(tools, positioned: .below, relativeTo: findBar)
+        tools.onClose = { [weak self] in
+            guard let self else { return }
+            developerTools?.removeFromSuperview()
+            developerTools = nil
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    private func dockHeight(_ height: CGFloat, available: CGFloat) -> CGFloat {
+        // Keep the page reachable even at the window's minimum size.
+        min(max(210, height.rounded()), max(0, available - Self.gutter - 110))
+    }
+
+    private func layoutTools(in area: NSRect) {
+        let mode = developerTools?.mode
+        toolsDivider.isHidden = mode != .docked
+        canvas.isHidden = mode == .maximized
+        guard let tools = developerTools else {
+            canvas.frame = area
+            return
+        }
+        if mode == .maximized {
+            findBar.dismiss()
+            tools.frame = area
+            return
+        }
+        let height = mode == .minimized ? DeveloperTools.barHeight : dockHeight(toolsHeight, available: area.height)
+        let (dock, rest) = area.divided(atDistance: height, from: .minYEdge)
+        let (divider, page) = rest.divided(atDistance: Self.gutter, from: .minYEdge)
+        tools.frame = dock
+        toolsDivider.frame = divider
+        toolsDivider.setAccessibilityValueDescription("\(Int(height)) points")
+        canvas.frame = page
+    }
 
     override func layout() {
         super.layout()
@@ -65,7 +119,7 @@ final class WorkspaceView: NSView {
         divider.frame = NSRect(x: width - 2, y: 0, width: gutter, height: height)
         let left = hidden ? gutter : width + 2
         let available = max(0, bounds.width - left - gutter)
-        canvas.frame = NSRect(x: left, y: gutter, width: available, height: max(0, height - gutter * 1.5))
+        layoutTools(in: NSRect(x: left, y: gutter, width: available, height: max(0, height - gutter * 1.5)))
         // The find bar floats over the top-right corner of the page.
         let barWidth = min(420, max(0, available - 24))
         findBar.frame = NSRect(x: canvas.frame.maxX - barWidth - 12, y: canvas.frame.maxY - findBar.frame.height - 12,

@@ -8,67 +8,84 @@ struct NetworkView: View {
     @State private var search = ""
     @State private var kind = "All"
     @State private var errorsOnly = false
-    @State private var consentOrigin: String?
     @State private var detail = "Headers"
     private let kinds = ["All", "Doc", "Fetch/XHR", "JS", "CSS", "Images", "Fonts", "Media", "Other"]
 
     var body: some View {
         let rows = log.entries.filter { $0.matches(search, kind: kind, errorsOnly: errorsOnly) }.sorted(using: sort)
-        let bounds = NetworkRange(rows)
-        VStack(spacing: 0) {
-            controls(rows)
-            Divider()
-            HStack(spacing: 12) {
-                Picker("Type", selection: $kind) {
-                    ForEach(kinds, id: \.self) { Text($0) }
-                }
-                .labelsHidden().pickerStyle(.segmented)
-                Toggle("Errors only", isOn: $errorsOnly)
-            }.padding(.vertical, 7)
-            VSplitView {
-                requests(rows, bounds)
-                    .frame(minHeight: 128)
-                if let row = rows.first(where: { $0.id == selection }) {
-                    RequestDetails(row: row, apiEnabled: log.apiOrigin != nil, section: $detail, dismiss: { selection = nil })
-                        .frame(minHeight: 145, idealHeight: 235)
-                }
+        GeometryReader { area in
+            let compact = area.size.width < 690
+            let range = NetworkRange(rows)
+            VStack(spacing: 0) {
+                if compact { controls(rows).labelStyle(.iconOnly) }
+                else { controls(rows) }
+                Divider()
+                HStack(spacing: 12) {
+                    let picker = Picker("Type", selection: $kind) {
+                        ForEach(kinds, id: \.self) { Text($0) }
+                    }.labelsHidden()
+                    if compact { picker.pickerStyle(.menu); Spacer() }
+                    else { picker.pickerStyle(.segmented) }
+                    Toggle("Errors only", isOn: $errorsOnly)
+                }.padding(.vertical, 7)
+                results(rows, range: range, size: area.size)
+                Divider()
+                HStack(spacing: 14) {
+                    Text("\(rows.count) of \(log.entries.count) requests")
+                    let sizes = rows.compactMap(\.timing?.transfer)
+                    if !compact && !sizes.isEmpty {
+                        Text("\(NetworkFormat.bytes(sizes.reduce(0, +))) transferred")
+                            .help("Sum of transfer sizes exposed by WebKit")
+                    }
+                    if !compact && !rows.isEmpty { Text("Span: \(NetworkFormat.time(range.span))") }
+                    Spacer()
+                    Text(log.notice ?? (log.recording ? "— = not exposed" : "Recording paused"))
+                        .foregroundStyle(.secondary)
+                }.lineLimit(1).monospacedDigit().padding(.top, 6)
             }
-            Divider()
-            HStack(spacing: 14) {
-                Text("\(rows.count) of \(log.entries.count) requests")
-                let sizes = rows.compactMap(\.timing?.transfer)
-                if !sizes.isEmpty {
-                    Text("\(NetworkFormat.bytes(sizes.reduce(0, +))) transferred")
-                        .help("Sum of transfer sizes exposed by WebKit")
-                }
-                if !rows.isEmpty { Text("Span: \(NetworkFormat.time(bounds.span))") }
-                Spacer()
-                Text(log.notice ?? (log.recording ? "Latest 500 · — = not exposed" : "Recording paused"))
-                    .foregroundStyle(.secondary)
-            }
-            .monospacedDigit().padding(.top, 6)
         }
         .controlSize(.small)
         .font(.system(size: 12))
-        .alert("Capture API details for \(consentOrigin ?? "")?",
-               isPresented: Binding(get: { consentOrigin != nil }, set: { if !$0 { consentOrigin = nil } }),
-               presenting: consentOrigin) { origin in
-            Button("Capture") {
-                if log.origin == origin { log.captureAPI(true) }
+    }
+
+    @ViewBuilder private func results(_ rows: [NetworkEntry], range: NetworkRange, size: CGSize) -> some View {
+        let table = requests(rows, range)
+        let selected = rows.first(where: { $0.id == selection })
+        if size.width >= 800 && size.height < 440 {
+            HSplitView {
+                table.frame(minWidth: 350)
+                if let selected {
+                    details(selected).frame(minWidth: 330, idealWidth: 400)
+                }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Wraps Fetch and XMLHttpRequest in this page and on same-origin reloads. Captures same-origin request data and text responses the page can read, including CORS responses. Previews may contain passwords or tokens. This can affect page behavior. Only use on trusted sites. Capture stops on origin change or close. Clear to discard collected data.")
+        } else if size.height >= 270 {
+            VSplitView {
+                table.frame(minHeight: 75)
+                if let selected {
+                    details(selected).frame(minHeight: 90, idealHeight: min(235, size.height * 0.4))
+                }
+            }
+        } else if let selected {
+            details(selected)
+        } else {
+            table
         }
+    }
+
+    private func details(_ row: NetworkEntry) -> some View {
+        RequestDetails(row: row, section: $detail, dismiss: { selection = nil })
     }
 
     private func export(_ rows: [NetworkEntry]) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Network.har"
         if let type = UTType(filenameExtension: "har", conformingTo: .data) { panel.allowedContentTypes = [type] }
-        panel.message = "Export visible requests and timings. Includes hosts and paths, which can be sensitive. Omits queries, cookies, headers and body previews."
+        panel.message = "Exports visible requests, including captured credentials and bodies."
+        let sanitize = NSButton(checkboxWithTitle: "Omit queries, headers, cookies and bodies", target: nil, action: nil)
+        sanitize.sizeToFit()
+        panel.accessoryView = sanitize
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try NetworkArchive.data(rows).write(to: url, options: .atomic) }
+        do { try NetworkArchive.data(rows, sanitized: sanitize.state == .on).write(to: url, options: .atomic) }
         catch { NSAlert(error: error).runModal() }
     }
 
@@ -80,24 +97,19 @@ struct NetworkView: View {
             }
             .help(log.recording ? "Pause recording" : "Resume recording")
             Button("Clear", systemImage: "trash") { log.clear(); selection = nil }
+                .help("Clear network log")
             Button("Reload", systemImage: "arrow.clockwise") { log.reload() }
                 .help("Reload from origin")
             Button("Export HAR", systemImage: "square.and.arrow.up") { export(rows) }
                 .disabled(rows.isEmpty)
-                .help("Export the filtered list without queries, headers or bodies")
+                .help("Export all captured details for the filtered list")
             Divider().frame(height: 15)
             Toggle("Preserve Log", isOn: $log.preserveLog)
                 .help("Keep requests across navigations in this pane")
-            Toggle("API Details", isOn: Binding(get: { log.apiOrigin != nil }, set: { enabled in
-                if enabled { consentOrigin = log.origin } else { log.captureAPI(false) }
-            }))
-            .disabled(!log.recording || log.origin == nil)
-            .help("Capture Fetch/XHR responses readable by this page and same-origin request data")
             Spacer()
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Filter URL, method, status", text: $search)
                 .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 140, maxWidth: 245)
+                .frame(minWidth: 65, maxWidth: 245)
             if !search.isEmpty {
                 Button("Clear filter", systemImage: "xmark.circle.fill") { search = "" }.labelStyle(.iconOnly)
             }
@@ -112,12 +124,12 @@ struct NetworkView: View {
                 HStack(spacing: 5) {
                     Image(systemName: row.symbol).foregroundStyle(row.color).frame(width: 14)
                     Text(verbatim: row.name).lineLimit(1).truncationMode(.middle)
-                }.help(row.url.absoluteString)
+                }.foregroundStyle(row.statusColor).help(row.url.absoluteString)
             }.width(min: 95, ideal: 175)
             TableColumn("Domain", value: \.domain).width(min: 85, ideal: 148)
             TableColumn("Method", value: \.methodText).width(min: 52, ideal: 65)
             TableColumn("Status", value: \.statusText) { row in
-                Text(row.statusText).monospacedDigit().foregroundStyle(row.failed ? Color.red : Color.primary)
+                Text(row.statusText).monospacedDigit().foregroundStyle(row.statusColor)
             }.width(min: 49, ideal: 62)
             TableColumn("Type", value: \.category).width(min: 50, ideal: 75)
             TableColumn("Transfer", value: \.byteSort) { row in
@@ -133,11 +145,14 @@ struct NetworkView: View {
         .tableStyle(.inset(alternatesRowBackgrounds: true))
         .contextMenu(forSelectionType: UUID.self) { ids in
             if let row = rows.first(where: { ids.contains($0.id) }) {
-                Button("Copy URL Without Query") { NetworkFormat.copy(row.url.absoluteString) }
-                Button("Copy as cURL (URL Only)") { NetworkFormat.copy(TerminalLinks.curl(for: row.url)) }
-                    .disabled(row.method != nil && row.method != "GET")
+                Button("Copy URL") { NetworkFormat.copy(row.url.absoluteString) }
+                Button("Copy as cURL") { NetworkFormat.copy(TerminalLinks.curl(for: row)) }
+                    .help("Includes captured headers, credentials and request body")
+                if let payload = row.payload {
+                    Button("Copy Payload") { NetworkFormat.copy(payload) }
+                }
                 if let preview = row.preview {
-                    Button("Copy Response Preview") { NetworkFormat.copy(preview) }
+                    Button("Copy Response") { NetworkFormat.copy(preview) }
                 }
             }
         }
@@ -148,6 +163,10 @@ struct NetworkView: View {
             }
         }
     }
+}
+
+extension NetworkEntry {
+    var statusColor: Color { shouldHighlight ? .red : .primary }
 }
 
 private extension NetworkEntry {
@@ -168,7 +187,7 @@ private extension NetworkEntry {
         }
     }
     var color: Color {
-        if failed { return .red }
+        if shouldHighlight { return .red }
         switch category {
         case "JS": return .orange
         case "CSS": return .purple

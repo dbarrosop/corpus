@@ -2,7 +2,6 @@ import SwiftUI
 
 struct RequestDetails: View {
     let row: NetworkEntry
-    let apiEnabled: Bool
     @Binding var section: String
     let dismiss: () -> Void
     @State private var pretty = true
@@ -45,19 +44,25 @@ struct RequestDetails: View {
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 3) {
                 pair("URL", row.url.absoluteString)
                 pair("Method", row.method ?? "—")
-                pair("Status", row.failure ?? row.statusText)
+                pair("Status", row.failure ?? row.statusText).foregroundStyle(row.statusColor)
                 pair("Initiator", row.type)
                 pair("Protocol", row.timing?.transport ?? "—")
                 if let original = row.redirects.first { pair("Redirected from", original.absoluteString) }
             }
-            Divider()
-            HStack(alignment: .top, spacing: 15) {
-                fields("Request Headers", row.requestHeaders)
+            let query = row.queryItems
+            if !query.isEmpty {
                 Divider()
-                fields("Response Headers", row.responseHeaders)
+                Text("Query String Parameters").bold()
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
+                    ForEach(query.indices, id: \.self) { index in
+                        pair(query[index].name, query[index].value ?? "")
+                    }
+                }
             }
-            Text("Only selected headers are shown. Query strings, cookies and authorization headers are omitted.")
-                .foregroundStyle(.secondary)
+            Divider()
+            fields("Request Headers", row.requestHeaders)
+            Divider()
+            fields("Response Headers", row.responseHeaders)
         }.padding(5)
     }
 
@@ -73,8 +78,11 @@ struct RequestDetails: View {
 
     private func pair(_ name: String, _ value: String) -> some View {
         GridRow {
-            Text(name).foregroundStyle(.secondary)
-            Text(verbatim: value).font(.system(size: 12, design: .monospaced))
+            Text(verbatim: name).foregroundStyle(.secondary)
+            Text(verbatim: value)
+                .font(.system(size: 12, design: .monospaced))
+                .fixedSize(horizontal: false, vertical: true)
+                .contextMenu { Button("Copy Value") { NetworkFormat.copy(value) } }
         }
     }
 
@@ -102,18 +110,28 @@ struct RequestDetails: View {
     @ViewBuilder private func content(_ value: String?, response: Bool) -> some View {
         if let value, !value.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
+                let binary = (response ? row.previewEncoding : row.payloadEncoding) == "base64"
                 HStack {
-                    Toggle("Format JSON", isOn: $pretty)
-                    Button("Copy original") { NetworkFormat.copy(value) }
-                    Text("Text preview · up to 16K characters").foregroundStyle(.secondary)
+                    if binary { Text("Binary · Base64").foregroundStyle(.secondary) }
+                    else { Toggle("Format JSON", isOn: $pretty) }
+                    Button(binary ? "Copy Base64" : "Copy original") { NetworkFormat.copy(value) }
+                    Button("Save Body…") { save(response: response) }
                 }
-                Text(verbatim: pretty ? Self.format(value) : value)
+                Text(verbatim: pretty && !binary ? Self.format(value) : value)
                     .font(.system(size: 12, design: .monospaced)).fixedSize(horizontal: false, vertical: true)
             }
         } else {
-            Text(value == "" ? "The body is empty." : row.missingBody(response: response, apiEnabled: apiEnabled))
+            Text(value == "" ? "The body is empty." : row.missingBody(response: response))
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func save(response: Bool) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = response ? "response" : "payload"
+        guard panel.runModal() == .OK, let url = panel.url, let data = row.bodyData(response: response) else { return }
+        do { try data.write(to: url, options: .atomic) }
+        catch { NSAlert(error: error).runModal() }
     }
 
     static func format(_ value: String) -> String {

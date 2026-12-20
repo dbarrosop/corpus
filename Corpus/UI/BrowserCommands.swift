@@ -6,6 +6,7 @@ extension WorkspaceWindowController {
     @objc func findInPage() {
         guard let browser = model.browser else { return }
         window?.makeKeyAndOrderFront(nil)
+        if developerPanel?.mode == .maximized { developerPanel?.restore() }
         workspace.findBar.show(browser)
     }
     @objc func findNext() { repeatFind(backwards: false) }
@@ -70,9 +71,7 @@ extension WorkspaceWindowController {
 
     @objc func showDOM() {
         guard let web = model.browser?.webView else { return }
-        // Read a bounded snapshot in an isolated content world. This is a
-        // text viewer, not a JavaScript console or a native message bridge.
-        let script = "document.documentElement.outerHTML.slice(0, 2000000)"
+        let script = "document.documentElement.outerHTML"
         web.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self, weak web] result in
             guard let self, let web, model.browser?.webView === web else { return }
             guard case .success(let value) = result, let text = value as? String else {

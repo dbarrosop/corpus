@@ -1,80 +1,129 @@
 import WebKit
 
-/// Explicit, document-scoped console capture. No serialization of objects:
-/// reading getters, toString or toJSON could itself change the application.
+/// Installed only in the inspected pane, independently of Network's Pause.
 @MainActor
 final class ConsoleCapture {
     private weak var view: WKWebView?
     private var worker: Task<Void, Never>?
-    private var key: String?
+    private let key = UUID().uuidString
+    private var script: WKUserScript?
+    private var revision = 0
 
     func start(on view: WKWebView, receive: @escaping @MainActor (String) -> Void) {
-        stop()
         self.view = view
-        let key = UUID().uuidString
-        self.key = key
-        view.callAsyncJavaScript(Self.install, arguments: ["key": key], in: nil, in: .page, completionHandler: nil)
-        worker = Task { [weak self, weak view] in
+        let source = "(key => {\n\(Self.install)\n})('\(key)')"
+        let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        view.configuration.userContentController.addUserScript(script)
+        self.script = script
+        attach()
+        worker = Task { [weak self, weak view, key] in
             while !Task.isCancelled {
-                guard let view, self?.key == key else { return }
+                guard let view, let revision = self?.revision else { return }
                 let result = try? await view.callAsyncJavaScript("return window[key]?.drain()",
                                                                 arguments: ["key": key], in: nil, contentWorld: .page)
-                guard self?.key == key else { return }
-                guard let text = result as? String else {
-                    receive("Console capture unavailable in this document.\n")
-                    self?.stop()
-                    return
-                }
-                if !text.isEmpty { receive(String(text.prefix(100_000))) }
-                try? await Task.sleep(for: .milliseconds(400))
+                if revision == self?.revision, let text = result as? String, !text.isEmpty { receive(text) }
+                try? await Task.sleep(for: .milliseconds(200))
             }
         }
     }
 
+    func attach() {
+        // Already-loaded documents and back/forward cache restorations don't
+        // run a newly registered document-start script.
+        view?.callAsyncJavaScript(Self.install, arguments: ["key": key], in: nil, in: .page, completionHandler: nil)
+    }
+
+    func clear() {
+        revision += 1
+        view?.callAsyncJavaScript("window[key]?.clear()", arguments: ["key": key], in: nil, in: .page, completionHandler: nil)
+    }
+
     func stop() {
+        revision += 1
         worker?.cancel()
         worker = nil
-        if let key {
-            view?.callAsyncJavaScript("window[key]?.close()", arguments: ["key": key],
-                                      in: nil, in: .page, completionHandler: nil)
-        }
-        key = nil
+        if let script { view?.configuration.userContentController.removeScript(script) }
+        view?.callAsyncJavaScript("window[key]?.close()", arguments: ["key": key], in: nil, in: .page, completionHandler: nil)
+        script = nil
         view = nil
     }
 
     private static let install = #"""
-    const methods = ["log", "info", "warn", "error", "debug"];
+    if (window[key]) return;
     const target = window.console;
-    const queue = [], restore = [];
+    const queue = [], restore = [], timers = new Map(), counters = new Map();
     let active = true;
-    function format(value) {
-        if (value === null) return "null";
-        if (typeof value === "object" || typeof value === "function") return "[" + typeof value + "]";
-        return String(value).slice(0, 2048);
+    // Snapshot own properties without invoking application getters or toJSON.
+    function format(value, seen = new WeakSet(), nested = false) {
+        if (typeof value === 'string') return nested ? JSON.stringify(value) : value;
+        if (typeof value === 'bigint') return value + 'n';
+        if (typeof value === 'function') return Function.prototype.toString.call(value);
+        if (value === null || typeof value !== 'object') return String(value);
+        if (seen.has(value)) return '[Circular]';
+        seen.add(value);
+        try {
+            const child = v => format(v, seen, true);
+            if (value instanceof Element) return value.outerHTML;
+            if (value instanceof Date) return Date.prototype.toString.call(value);
+            if (value instanceof Map) return 'Map ' + child(Array.from(Map.prototype.entries.call(value)));
+            if (value instanceof Set) return 'Set ' + child(Array.from(Set.prototype.values.call(value)));
+            const desc = Object.getOwnPropertyDescriptors(value);
+            const array = Array.isArray(value);
+            const fields = [];
+            for (const name of Reflect.ownKeys(desc)) {
+                if (array && name === 'length') continue;
+                const field = desc[name];
+                const text = 'value' in field ? child(field.value) : '[Accessor]';
+                fields.push(array && /^\d+$/.test(String(name)) ? text : JSON.stringify(String(name)) + ': ' + text);
+            }
+            return (array ? '[' : '{') + fields.join(', ') + (array ? ']' : '}');
+        } catch { return '[Unable to inspect]'; }
+        finally { seen.delete(value); }
+    }
+    function report(event) {
+        if (!event.isTrusted) return;
+        const detail = event.type === 'error' ? event.message + ' ' + event.filename + ':' + event.lineno + ':' + event.colno
+                                              : 'Unhandled promise rejection: ' + format(event.reason);
+        queue.push('[error] ' + detail + '\n');
     }
     function close() {
         active = false;
         for (const undo of restore) undo();
         queue.length = 0;
-        removeEventListener("pagehide", close);
+        removeEventListener('error', report);
+        removeEventListener('unhandledrejection', report);
+        removeEventListener('pagehide', close);
         delete window[key];
     }
     Object.defineProperty(window, key, {configurable:true, value:{
-        close, drain() { return queue.splice(0).join(""); }
+        close, clear() { queue.length = 0; }, drain() { return queue.splice(0).join(''); }
     }});
-    addEventListener("pagehide", close, {once:true});
-    for (const name of methods) {
+    addEventListener('pagehide', close, {once:true});
+    addEventListener('error', report);
+    addEventListener('unhandledrejection', report);
+    function record(name, args) {
+        if (name === 'assert' && args.shift()) return;
+        const label = args.length && (name.startsWith('time') || name.startsWith('count')) ? format(args[0]) : 'default';
+        if (name === 'time') { timers.set(label, performance.now()); return; }
+        if (name === 'countReset') { counters.delete(label); return; }
+        let text = args.map(arg => format(arg)).join(' ');
+        if (name === 'count') {
+            counters.set(label, (counters.get(label) || 0) + 1);
+            text = label + ': ' + counters.get(label);
+        } else if (name === 'timeLog' || name === 'timeEnd') {
+            if (timers.has(label)) text += ': ' + (performance.now() - timers.get(label)) + ' ms';
+            if (name === 'timeEnd') timers.delete(label);
+        } else if (name === 'trace') text += '\n' + new Error().stack;
+        queue.push('[' + name + '] ' + text + '\n');
+    }
+    for (const name of ['log','info','warn','error','debug','trace','assert','dir','dirxml','table',
+                        'group','groupCollapsed','groupEnd','count','countReset','time','timeLog','timeEnd','clear']) {
         const original = target[name];
-        if (typeof original !== "function") continue;
+        if (typeof original !== 'function') continue;
         const wrapped = function(...args) {
-            if (active) {
-                try {
-                    const text = args.slice(0, 16).map(format).join(" ").slice(0, 4096);
-                    queue.push("[" + name + "] " + text + "\n");
-                    if (queue.length > 100) queue.shift();
-                } catch {}
-            }
-            return original.apply(this, args);
+            const result = original.apply(this, args);
+            if (active) { try { record(name, args); } catch {} }
+            return result;
         };
         restore.push(() => { if (target[name] === wrapped) target[name] = original; });
         target[name] = wrapped;

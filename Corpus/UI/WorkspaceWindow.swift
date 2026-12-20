@@ -111,7 +111,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var libraryPanel: NSPanel?
     var sourcePanel: NSPanel?
     var commandPalette: CommandPalette?
-    var developerPanel: DeveloperTools?
+    var developerPanel: DeveloperTools? { workspace.developerTools }
     private let navigation: NavigationToolbar
     private var acceptedClose = false
     private var reportedError = false
@@ -215,7 +215,6 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sourcePanel?.close()
         sourcePanel = nil
         developerPanel?.close()
-        developerPanel = nil
     }
 
     func windowWillClose(_ notification: Notification) {

@@ -106,14 +106,20 @@ final class SSHTests: XCTestCase {
 
     @MainActor
     private func waitForShell(_ terminal: TerminalView) async throws -> pid_t {
-        // The PTY first has no group, then login's group, before the
-        // interactive shell establishes its own foreground job.
+        // Before exec the PTY can report a fork of Corpus, then login and
+        // shell startup jobs. Only arm the watcher for a stable shell group.
+        let loginShell = try XCTUnwrap(getpwuid(getuid())?.pointee.pw_shell)
+        let shells = [String(cString: loginShell), ProcessInfo.processInfo.environment["SHELL"]]
+            .compactMap { $0 }.map { URL(fileURLWithPath: $0).lastPathComponent }
+        var previous: pid_t?
         for _ in 0..<150 {
-            if let group = terminal.foregroundGroup {
+            let group = terminal.foregroundGroup
+            if let group, group == previous {
                 var name = [UInt8](repeating: 0, count: 64)
                 let size = proc_name(group, &name, UInt32(name.count))
-                if size > 0, !name.prefix(Int(size)).elementsEqual("login".utf8) { return group }
+                if size > 0, shells.contains(String(decoding: name.prefix(Int(size)), as: UTF8.self)) { return group }
             }
+            previous = group
             try await Task.sleep(for: .milliseconds(20))
         }
         throw XCTSkip("No interactive job-control shell")

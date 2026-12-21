@@ -537,9 +537,10 @@ extension DeveloperTests {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)
         let window = try XCTUnwrap(controller.window)
-        // Keep the frame fixed across button clicks until the explicit resize below.
+        // A window manager can grow as well as shrink this window during performClick.
         let minimum = window.contentMinSize
         window.contentMinSize = controller.workspace.frame.size
+        window.contentMaxSize = window.contentMinSize
         window.makeKeyAndOrderFront(nil)
         model.showSelection()
         defer { controller.developerPanel?.close(); window.orderOut(nil); model.shutdown() }

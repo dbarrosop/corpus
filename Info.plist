@@ -55,8 +55,6 @@
     </array>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
-    <key>LSFileQuarantineEnabled</key>
-    <true/>
     <key>NSCameraUsageDescription</key>
     <string>Use the camera on websites where you approve video capture.</string>
     <key>NSMicrophoneUsageDescription</key>

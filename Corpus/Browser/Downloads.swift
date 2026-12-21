@@ -12,12 +12,14 @@ final class DownloadItem: Identifiable {
     var name = "Download"
     var status = Status.choosing
     var file: URL?
+    @ObservationIgnored var pendingFile: WebFile?
     var transfer: WKDownload?
 
     init(_ transfer: WKDownload) { self.transfer = transfer }
 
     func finish(_ status: Status) {
         self.status = status
+        pendingFile = nil
         transfer?.delegate = nil
         transfer = nil
     }
@@ -76,10 +78,16 @@ final class Downloads: NSObject, WKDownloadDelegate {
             item.finish(.failed("Choose a new file name. Existing files are never overwritten."))
             return nil
         }
-        item.file = destination
-        item.name = destination.lastPathComponent
-        item.status = .running
-        return destination
+        do {
+            let file = try WebFile(destination: destination)
+            item.pendingFile = file
+            item.name = destination.lastPathComponent
+            item.status = .running
+            return file.stagingURL
+        } catch {
+            item.finish(.failed(error.localizedDescription))
+            return nil
+        }
     }
 
     func download(_ download: WKDownload, decidedPolicyForHTTPRedirection response: HTTPURLResponse,
@@ -92,7 +100,16 @@ final class Downloads: NSObject, WKDownloadDelegate {
         await BrowserPrompts.authenticate(challenge, window: download.webView?.window)
     }
 
-    func downloadDidFinish(_ download: WKDownload) { item(for: download)?.finish(.complete) }
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let item = item(for: download), let file = item.pendingFile else { return }
+        do {
+            try file.publishDownload()
+            item.file = file.destination
+            item.finish(.complete)
+        } catch {
+            item.finish(.failed(error.localizedDescription))
+        }
+    }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         item(for: download)?.finish(.failed(error.localizedDescription))

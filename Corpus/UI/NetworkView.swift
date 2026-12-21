@@ -85,7 +85,7 @@ struct NetworkView: View {
         sanitize.sizeToFit()
         panel.accessoryView = sanitize
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try NetworkArchive.data(rows, sanitized: sanitize.state == .on).write(to: url, options: .atomic) }
+        do { try WebFile.saveExport(NetworkArchive.data(rows, sanitized: sanitize.state == .on), to: url) }
         catch { NSAlert(error: error).runModal() }
     }
 

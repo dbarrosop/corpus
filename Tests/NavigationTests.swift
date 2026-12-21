@@ -474,6 +474,7 @@ final class NavigationTests: XCTestCase {
         }
         XCTAssertEqual(downloads.items.first?.status, .complete)
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "file payload")
+        XCTAssertNotNil(try destination.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties)
     }
 
     @MainActor

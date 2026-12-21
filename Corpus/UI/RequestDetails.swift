@@ -130,7 +130,7 @@ struct RequestDetails: View {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = response ? "response" : "payload"
         guard panel.runModal() == .OK, let url = panel.url, let data = row.bodyData(response: response) else { return }
-        do { try data.write(to: url, options: .atomic) }
+        do { try WebFile.saveExport(data, to: url) }
         catch { NSAlert(error: error).runModal() }
     }
 

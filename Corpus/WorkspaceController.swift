@@ -85,6 +85,7 @@ final class WorkspaceController {
     private let tmux: Tmux?
     @ObservationIgnored var onUpdate: ((Update) -> Void)?
     @ObservationIgnored var onDownload: (() -> Void)?
+    @ObservationIgnored var onTerminalOpened: (() -> Void)?
     @ObservationIgnored var onNavigation: (() -> Void)?
     @ObservationIgnored var onSaveError: ((Error) -> Void)?
 
@@ -506,6 +507,8 @@ final class WorkspaceController {
             session.workspace.insert(Tab(content))
         }
         showSelection()
+        // Restoring or revisiting a terminal goes through showSelection alone.
+        if case .terminal = content, !profile.isPrivate { onTerminalOpened?() }
     }
 
     func addProject(_ project: Project) {

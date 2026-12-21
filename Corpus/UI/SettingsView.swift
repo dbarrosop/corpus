@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class SettingsNavigation {
-    enum Page { case general, performance, profiles, extensions }
+    enum Page { case general, performance, profiles, permissions, extensions }
     var page: Page = .general
 }
 
@@ -95,6 +95,9 @@ struct SettingsView: View {
             SwiftUI.Tab("Profiles", systemImage: "person.crop.circle", value: .profiles) {
                 ProfileSettings(model: model, profile: model.profile).id(model.profile.id)
             }
+            SwiftUI.Tab("Permissions", systemImage: "hand.raised", value: .permissions) {
+                PermissionSettings()
+            }
             SwiftUI.Tab("Extensions", systemImage: "puzzlepiece.extension", value: .extensions) {
                 if #available(macOS 15.4, *) {
                     if model.profile.isPrivate {
@@ -110,7 +113,8 @@ struct SettingsView: View {
             }
         }
         .padding(12)
-        .frame(minWidth: 520, minHeight: 450)
+        // macOS moves the entire tab group into the overflow menu if it can't fit.
+        .frame(minWidth: 680, minHeight: 450)
     }
 }
 
@@ -172,7 +176,8 @@ extension WorkspaceWindowController {
             settingsPanel.makeKeyAndOrderFront(nil)
             return
         }
-        let panel = makePanel(title: "Settings", size: NSSize(width: 580, height: 535))
+        let panel = makePanel(title: "Settings", size: NSSize(width: 740, height: 600))
+        panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         let host = NSHostingView(rootView: SettingsView(model: model, navigation: settingsNavigation))
         host.sizingOptions = [.minSize]
         panel.contentView = host

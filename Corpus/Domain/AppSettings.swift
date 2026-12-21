@@ -71,6 +71,13 @@ final class AppSettings {
         didSet { defaults?.set(pageZoom, forKey: "pageZoom"); onZoomChange?() }
     }
 
+    // Remember the first opportunity, never the system's authorization decision.
+    func beginDeveloperToolsSetup() -> Bool {
+        guard let defaults, !defaults.bool(forKey: "developerToolsSetupStarted") else { return false }
+        defaults.set(true, forKey: "developerToolsSetupStarted")
+        return true
+    }
+
     // Only the app supplies .standard. Hosted workspaces are isolated by default.
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults

@@ -8,6 +8,7 @@ final class WorkspaceView: NSView {
 
     let canvas = PaneCanvas()
     private(set) var developerTools: DeveloperTools?
+    private(set) var developerToolsTip: NSView?
     private let toolsDivider = ResizeHandle(sideBySide: false)
     private var toolsHeight: CGFloat = 370
     let findBar = FindBar(frame: NSRect(x: 0, y: 0, width: 420, height: 40))
@@ -60,6 +61,24 @@ final class WorkspaceView: NSView {
         canvas.onResize = { id, fraction in model.resize(id, fraction: fraction) }
     }
     required init?(coder: NSCoder) { nil }
+
+    func showDeveloperToolsTip(openSettings: @escaping () -> Void) {
+        let tip = NSHostingView(rootView: DeveloperToolsTip { [weak self] shouldOpen in
+            self?.dismissDeveloperToolsTip()
+            if shouldOpen { openSettings() }
+        })
+        tip.sizingOptions = []
+        addSubview(tip)
+        developerToolsTip = tip
+        needsLayout = true
+    }
+
+    func dismissDeveloperToolsTip() {
+        guard let developerToolsTip else { return }
+        developerToolsTip.removeFromSuperview()
+        self.developerToolsTip = nil
+        needsLayout = true
+    }
 
     func dock(_ tools: DeveloperTools) {
         developerTools?.close()
@@ -119,7 +138,13 @@ final class WorkspaceView: NSView {
         divider.frame = NSRect(x: width - 2, y: 0, width: gutter, height: height)
         let left = hidden ? gutter : width + 2
         let available = max(0, bounds.width - left - gutter)
-        layoutTools(in: NSRect(x: left, y: gutter, width: available, height: max(0, height - gutter * 1.5)))
+        var area = NSRect(x: left, y: gutter, width: available, height: max(0, height - gutter * 1.5))
+        if let developerToolsTip {
+            let (banner, rest) = area.divided(atDistance: available < 540 ? 64 : 40, from: .maxYEdge)
+            developerToolsTip.frame = banner
+            area = rest
+        }
+        layoutTools(in: area)
         // The find bar floats over the top-right corner of the page.
         let barWidth = min(420, max(0, available - 24))
         findBar.frame = NSRect(x: canvas.frame.maxX - barWidth - 12, y: canvas.frame.maxY - findBar.frame.height - 12,

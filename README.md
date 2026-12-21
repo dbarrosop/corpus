@@ -2,7 +2,7 @@
 
 # Corpus
 
-A native, single-window developer browser for Apple Silicon Macs. Phase 4 uses real WKWebViews and Ghostty's embedded Metal terminal, including mixed, resizable split panes. It is an ad-hoc signed development build, **not** a notarized daily-browser release.
+A native, single-window developer browser for Apple Silicon Macs. Phase 4 uses real WKWebViews and Ghostty's embedded Metal terminal, including mixed, resizable split panes. This is a local development build, **not** a notarized daily-browser release.
 
 ## Build and run
 
@@ -20,6 +20,17 @@ make run
 - `make test` runs the hosted XCTest suite, including a real localhost HTTP listener, WebKit document and history, keyboard/menu routing, real PTY and Metal surface, mixed-pane continuity, layout edits and SQLite round-trips. The tests open temporary windows and start real login shells, including your normal shell startup files. They don't submit shell commands or load your saved Corpus workspace. When tmux is installed, the reattachment test uses a separate temporary tmux server with an empty configuration. The SSH detection test starts OpenSSH suspended and stops it before it can connect.
 
 If macOS blocks `grdb.swift-manifest` in an older Corpus terminal, run `make install` once from a fresh Terminal.app shell outside tmux with Corpus closed. Reopen Corpus and use a new shell. An existing tmux server started by the old version can still mark new build products as downloads even after you reconnect.
+
+### Keep macOS permissions across installs
+
+By default, builds are signed ad hoc. macOS can treat each changed build as a different app and ask for permissions again. To use a stable local identity, create an **Apple Development** certificate in Xcode for the team you want to use. Put these two lines in `Signing.local.xcconfig` at the repository root (ignored by Git), replacing the placeholder with your team ID:
+
+```xcconfig
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+CODE_SIGN_IDENTITY = Apple Development
+```
+
+Only `make install` uses this file. Keep using the same team and signing identity for subsequent installs. Switching from ad-hoc signing can require approving access once more. Debug builds and hosted tests remain ad hoc.
 
 ## Default web browser
 
@@ -72,6 +83,12 @@ As you type, the first row shows what Return will do: visit the typed address or
 ## Settings, performance and accessibility
 
 **Corpus → Settings…** (⌘,) opens native settings. General saves appearance, blank-tab startup, terminal completion notices, search provider (DuckDuckGo, Google or Bing), address suggestions and page zoom in macOS user defaults. Zoom applies to live and newly opened pages. Disabling suggestions does not clear history. Profiles uses the same profile-specific permissions, site data and blocking rules as the Browser Library.
+
+**Permissions** shows macOS access for Developer Tools, camera, microphone and location. Status refreshes when you return to Corpus. Website requests still follow the active profile’s rules and WebKit consent.
+
+- **Developer Tools** is optional for running local builds that macOS would otherwise block. The first new terminal tab or split outside private browsing checks access. Corpus requests registration only if macOS reports the decision is undetermined. Click **Open Settings…** in the banner or use **Settings → Permissions** to turn on Corpus under **Privacy & Security → Developer Tools**. This is separate from the browser’s network and DOM tools.
+- **Not active** means macOS does not grant Developer Tools access to the running copy. If the switch is already on, it may refer to an older signing identity. Quit Corpus, remove the old entry with **−**, add the installed `/Applications/Corpus.app` with **+**, turn it on and reopen that copy. If Corpus isn't listed, just add it. Toggling a stale entry off and on doesn't replace its signing requirement.
+- **App Management**, **Files and Folders** and **Full Disk Access** link to System Settings without probing protected files. Commands launched in a Corpus terminal can cause macOS to ask on behalf of Corpus. Only grant the access your tools need. Normal browsing and terminal use don’t require Full Disk Access or App Management.
 
 **General → Browsing → Adaptive Dark Mode** is off by default. Turn it on to let WebKit darken light websites when Corpus uses a dark appearance. Sites that declare their own dark mode keep their colors. This uses a private WebKit preference, not injected CSS or JavaScript. Corpus shows the controls only on macOS 27.3 or later when WebKit supports the preference.
 

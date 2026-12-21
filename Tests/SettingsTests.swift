@@ -1,3 +1,7 @@
+import AVFoundation
+import CoreLocation
+import ExecutionPolicy
+import SwiftUI
 import WebKit
 import XCTest
 @testable import Corpus
@@ -16,6 +20,152 @@ final class SettingsTests: XCTestCase {
         }
         XCTAssertTrue(claims(urls, key: "CFBundleURLSchemes").isSuperset(of: ["http", "https"]))
         XCTAssertTrue(claims(documents, key: "LSItemContentTypes").isSuperset(of: ["public.html", "public.xhtml"]))
+    }
+
+    @MainActor
+    func testSystemPermissionControls() throws {
+        let tools = SystemPermission.developerTools
+        XCTAssertTrue(tools.canRegister(PermissionStatus(developerTools: .notDetermined)))
+        XCTAssertEqual(PermissionStatus(developerTools: .denied), .inactive)
+        XCTAssertFalse(tools.canRegister(PermissionStatus(developerTools: .denied)))
+        XCTAssertFalse(tools.canRegister(PermissionStatus(developerTools: .authorized)))
+        XCTAssertFalse(tools.canRegister(PermissionStatus(developerTools: .restricted)))
+        XCTAssertFalse(tools.canRegister(nil))
+        XCTAssertEqual(PermissionStatus(media: .authorized), .allowed)
+        XCTAssertEqual(PermissionStatus(media: .notDetermined), .notRequested)
+        XCTAssertEqual(PermissionStatus(location: .restricted), .restricted)
+        XCTAssertEqual(PermissionStatus(location: .denied), .denied)
+        for permission in SystemPermission.allCases {
+            let url = try XCTUnwrap(permission.settingsURL)
+            XCTAssertEqual(url.scheme, "x-apple.systempreferences")
+            XCTAssertNotNil(NSWorkspace.shared.urlForApplication(toOpen: url))
+            if permission != tools { XCTAssertFalse(permission.canRegister(.notRequested)) }
+            switch permission {
+            case .appManagement, .folders, .fullDisk: XCTAssertNil(permission.status)
+            case .developerTools, .camera, .microphone, .location: XCTAssertNotNil(permission.status)
+            }
+        }
+    }
+
+    @MainActor
+    func testExistingOrRestrictedDeveloperToolsAccessSkipsRegistration() async {
+        for status in [PermissionStatus.allowed, .restricted, .unknown] {
+            let setup = DeveloperToolsSetup(status: { status }, request: { XCTFail("Unexpected request"); return false })
+            let needsApproval = await setup.needsApproval()
+            XCTAssertFalse(needsApproval)
+        }
+        let granted = DeveloperToolsSetup(status: { .notRequested }, request: { true })
+        let needsApproval = await granted.needsApproval()
+        XCTAssertFalse(needsApproval)
+    }
+
+    @MainActor
+    func testStaleDeveloperToolsEntryNeverReRegisters() async {
+        var current = PermissionStatus(developerTools: .notDetermined)
+        let setup = DeveloperToolsSetup(status: { current }, request: {
+            XCTFail("Re-registering can turn off the macOS switch")
+            return false
+        })
+        XCTAssertTrue(SystemPermission.developerTools.canRegister(setup.status()))
+        // The system can change between displaying the button and clicking it.
+        current = PermissionStatus(developerTools: .denied)
+        for _ in 0..<2 {
+            let needsApproval = await setup.needsApproval()
+            XCTAssertTrue(needsApproval)
+        }
+        current = PermissionStatus(developerTools: .authorized)
+        let needsApproval = await setup.needsApproval()
+        XCTAssertFalse(needsApproval)
+    }
+
+    @MainActor
+    func testFirstExplicitTerminalRequestsDeveloperToolsOnce() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var session = Session()
+        session.workspace.insert(Tab(.terminal(directory: NSHomeDirectory())))
+        let model = WorkspaceController(session: session, settings: AppSettings(defaults: defaults))
+        var checks = 0
+        var requests = 0
+        var opened = false
+        let setup = DeveloperToolsSetup(status: { checks += 1; return .notRequested },
+                                        request: { requests += 1; return false },
+                                        openSettings: { opened = true; return true })
+        let controller = WorkspaceWindowController(model: model, developerTools: setup)
+        let window = try XCTUnwrap(controller.window)
+        defer { controller.settingsPanel?.close(); window.orderOut(nil); model.shutdown() }
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        XCTAssertNotNil(model.terminal)
+        model.activateProfile(.ephemeral)
+        model.newTerminal()
+        model.activateProfile(.standard)
+        XCTAssertEqual(checks, 0)
+        XCTAssertNil(controller.workspace.developerToolsTip)
+
+        model.split(.right, browser: false)
+        for _ in 0..<100 where controller.workspace.developerToolsTip == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(requests, 1)
+        XCTAssertFalse(opened)
+        XCTAssertTrue(window.firstResponder === model.terminal)
+        XCTAssertNil(controller.settingsPanel)
+        let tip = try XCTUnwrap(controller.workspace.developerToolsTip as? NSHostingView<DeveloperToolsTip>)
+        controller.workspace.layoutSubtreeIfNeeded()
+        XCTAssertFalse(tip.frame.intersects(controller.workspace.canvas.frame))
+        tip.rootView.finish(true)
+        XCTAssertNil(controller.workspace.developerToolsTip)
+        XCTAssertTrue(opened)
+        XCTAssertNil(controller.settingsPanel)
+        model.newTerminal()
+        await Task.yield()
+        XCTAssertEqual(checks, 1)
+        XCTAssertEqual(requests, 1)
+        XCTAssertNil(controller.workspace.developerToolsTip)
+        XCTAssertFalse(AppSettings(defaults: defaults).beginDeveloperToolsSetup())
+    }
+
+    @MainActor
+    func testDismissingDeveloperToolsTipDoesNotOpenSettings() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceController(session: Session(), settings: AppSettings(defaults: defaults))
+        let setup = DeveloperToolsSetup(status: { PermissionStatus(developerTools: .denied) },
+                                        request: { XCTFail("Retried an existing permission"); return false },
+                                        openSettings: { XCTFail("Opened System Settings on dismissal"); return false })
+        let controller = WorkspaceWindowController(model: model, developerTools: setup)
+        defer { controller.window?.orderOut(nil); model.shutdown() }
+        controller.window?.makeKeyAndOrderFront(nil)
+        model.newTerminal()
+        for _ in 0..<100 where controller.workspace.developerToolsTip == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let tip = try XCTUnwrap(controller.workspace.developerToolsTip as? NSHostingView<DeveloperToolsTip>)
+        tip.rootView.finish(false)
+        XCTAssertNil(controller.workspace.developerToolsTip)
+        XCTAssertNil(controller.settingsPanel)
+        XCTAssertTrue(controller.window?.firstResponder === model.terminal)
+        XCTAssertFalse(AppSettings(defaults: defaults).beginDeveloperToolsSetup())
+    }
+
+    @MainActor
+    func testSettingsTabsFitAtDefaultAndMinimumWidth() async throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        defer { controller.settingsPanel?.close(); model.shutdown() }
+        controller.showSettings()
+        let panel = try XCTUnwrap(controller.settingsPanel)
+        for width in [panel.frame.width, panel.contentMinSize.width] {
+            XCTAssertGreaterThanOrEqual(width, 680)
+            panel.setContentSize(NSSize(width: width, height: 600))
+            await Task.yield()
+            panel.contentView?.superview?.layoutSubtreeIfNeeded()
+            // On macOS versions using a toolbar, the entire tab group can overflow at once.
+            if let toolbar = panel.toolbar {
+                XCTAssertFalse(toolbar.items.isEmpty)
+                XCTAssertEqual(toolbar.visibleItems?.count, toolbar.items.count)
+            }
+        }
     }
 
     @MainActor

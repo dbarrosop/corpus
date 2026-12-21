@@ -13,8 +13,11 @@ setup:
 run: build
 	open "$(PRODUCTS)/Debug/Corpus.app"
 
+# Keep personal signing choices out of shared project and test settings.
+INSTALL_SIGNING = $(if $(wildcard Signing.local.xcconfig),-xcconfig Signing.local.xcconfig)
+
 install: setup
-	$(XCODE) -configuration Release build
+	$(XCODE) -configuration Release $(INSTALL_SIGNING) build
 	xcrun swift Scripts/install.swift "$(PRODUCTS)/Release/Corpus.app" "$(INSTALL_DIR)"
 
 test: setup

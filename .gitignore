@@ -4,3 +4,4 @@
 *.xcuserstate
 xcuserdata/
 Corpus.xcodeproj/
+/Signing.local.xcconfig

@@ -123,7 +123,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private var acceptedClose = false
     private var reportedError = false
 
-    init(model: WorkspaceController) {
+    init(model: WorkspaceController, developerTools: DeveloperToolsSetup = DeveloperToolsSetup()) {
         self.model = model
         workspace = WorkspaceView(model: model)
         navigation = NavigationToolbar(model: model)
@@ -152,6 +152,18 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if self.model.browser?.network == nil { self.closePageTools() }
         }
         model.onDownload = { [weak self] in self?.showLibrary(.downloads, focus: false) }
+        model.onTerminalOpened = { [weak self] in
+            guard let self, let terminal = self.model.terminal, self.model.settings.beginDeveloperToolsSetup() else { return }
+            Task { [weak self, weak terminal] in
+                guard await developerTools.needsApproval(), let self, let terminal,
+                      self.model.terminal === terminal else { return }
+                workspace.showDeveloperToolsTip { [weak self] in
+                    guard !developerTools.openSettings() else { return }
+                    self?.settingsNavigation.page = .permissions
+                    self?.showSettings()
+                }
+            }
+        }
         window.onPane = { [weak model] in model?.focus($0) }
         window.onInput = { [weak model] id, event in
             if case .browser(let browser) = model?.live[id] {
@@ -180,6 +192,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         if change == .focus || change == .layout {
             commandPalette?.orderOut(nil)
             workspace.findBar.dismiss()
+            workspace.dismissDeveloperToolsTip()
             closePageTools()
         }
         switch change {

@@ -103,12 +103,12 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSOutlineViewDataSourc
     private var items: [PaletteItem] = []
     private var roots: [PaletteItem] = []
     private var children: [PaletteItem: [PaletteItem]] = [:]
-    private weak var ownerWindow: NSWindow?
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 620, height: 420),
                    styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
+        collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -171,12 +171,17 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSOutlineViewDataSourc
     }
 
     func present(_ items: [PaletteItem], above window: NSWindow) {
-        ownerWindow = window
         self.items = items
         input.stringValue = ""
         filter()
         let frame = window.frame
         setFrameTopLeftPoint(NSPoint(x: frame.midX - self.frame.width / 2, y: frame.maxY - min(100, frame.height * 0.15)))
+        // Screen coordinates alone don't determine the Space. Attach before
+        // taking focus, including when reusing a panel last shown on a desktop.
+        if parent !== window {
+            parent?.removeChildWindow(self)
+            window.addChildWindow(self, ordered: .above)
+        }
         makeKeyAndOrderFront(nil)
         table.sizeLastColumnToFit()
         makeFirstResponder(input)
@@ -279,19 +284,21 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSOutlineViewDataSourc
     }
 
     private func dismiss() {
+        let owner = parent
         orderOut(nil)
-        ownerWindow?.makeKeyAndOrderFront(nil)
+        owner?.makeKeyAndOrderFront(nil)
     }
 
     override func sendEvent(_ event: NSEvent) {
         // WebKit can return an unconsumed key down to the new key window.
         // Ignore only the Escape we sent to the page, never the user's next key.
-        if event === (ownerWindow as? WorkspaceWindow)?.pageEscape { return }
+        if event === (parent as? WorkspaceWindow)?.pageEscape { return }
         super.sendEvent(event)
     }
 
     func windowDidResignKey(_ notification: Notification) { orderOut(nil) }
     override func orderOut(_ sender: Any?) {
+        parent?.removeChildWindow(self)
         super.orderOut(sender)
         items = []
         roots = []

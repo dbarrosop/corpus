@@ -298,6 +298,7 @@ extension DeveloperTests {
         XCTAssertEqual(dismissed, true)
         let palette = try XCTUnwrap(controller.commandPalette)
         XCTAssertTrue(palette.isVisible)
+        XCTAssertTrue(palette.parent === window)
 
         // The user's own Escape still dismisses Corpus, even immediately afterwards.
         let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -306,6 +307,7 @@ extension DeveloperTests {
                                                     isARepeat: false, keyCode: 53))
         palette.sendEvent(escape)
         XCTAssertFalse(palette.isVisible)
+        XCTAssertNil(palette.parent)
     }
 
     @MainActor
@@ -342,6 +344,8 @@ extension DeveloperTests {
                                                  isARepeat: false, keyCode: 40))
         XCTAssertTrue(menus.performKeyEquivalent(with: key))
         let panel = try XCTUnwrap(controller.commandPalette)
+        XCTAssertTrue(panel.collectionBehavior.contains([.fullScreenAuxiliary, .moveToActiveSpace]))
+        XCTAssertTrue(panel.parent === window)
         panel.contentView?.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? NSScrollView }.first)
         let table = try XCTUnwrap(scroll.documentView as? NSOutlineView)
@@ -378,7 +382,16 @@ extension DeveloperTests {
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         XCTAssertEqual(model.session.tab?.id, first.id)
         XCTAssertFalse(panel.isVisible)
+        XCTAssertNil(panel.parent)
         XCTAssertNotNil(terminal.surface)
+
+        // The same panel can be reopened after the workspace changes Spaces.
+        controller.showPalette()
+        XCTAssertTrue(controller.commandPalette === panel)
+        XCTAssertTrue(panel.parent === window)
+        panel.orderOut(nil)
+        XCTAssertNil(panel.parent)
+
         let pin = try XCTUnwrap(controller.paletteItems(in: menus).first { $0.title == "Pin Tab" })
         pin.run()
         XCTAssertTrue(model.session.tab?.isPinned == true)

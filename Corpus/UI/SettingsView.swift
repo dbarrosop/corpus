@@ -45,7 +45,7 @@ struct SettingsView: View {
                         Picker("Search engine", selection: $settings.searchEngine) {
                             ForEach(SearchEngine.allCases, id: \.self) { Text($0.rawValue) }
                         }
-                        Toggle("Suggest addresses from history", isOn: $settings.suggestHistory)
+                        Toggle("Suggest open tabs, bookmarks and history", isOn: $settings.suggestHistory)
                         if AdaptiveDarkMode.isSupported {
                             Toggle("Adaptive Dark Mode", isOn: $settings.adaptiveDarkMode)
                             Text("Darken light websites when Corpus is dark. Use the moon button or ⇧⌘L to toggle it for the current site.")

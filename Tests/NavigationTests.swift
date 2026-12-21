@@ -352,7 +352,7 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testCompactAddressIconReloadsTheFocusedPage() async throws {
+    func testCompactAddressReloadAndFullURLSelection() async throws {
         let (listener, port) = try await startServer()
         defer { listener.cancel() }
         let model = WorkspaceController(session: Session())
@@ -364,32 +364,27 @@ final class NavigationTests: XCTestCase {
         defer { window.orderOut(nil); model.shutdown() }
         let browser = try XCTUnwrap(model.browser)
         let field = try XCTUnwrap((window.firstResponder as? NSTextView)?.delegate as? NSTextField)
-        let tab = try XCTUnwrap(field.superview)
+        let strip = try XCTUnwrap(window.toolbar?.items.compactMap { $0.view as? CompactTabStrip }.first)
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/long/path/to/a/document?view=full"))
         field.stringValue = url.absoluteString
         XCTAssertTrue(field.sendAction(field.action, to: field.target))
         try await waitFor(browser.webView, path: url.path)
         window.layoutIfNeeded()
         XCTAssertEqual(field.stringValue, url.absoluteString)
-        XCTAssertEqual(field.lineBreakMode, .byTruncatingTail)
-        XCTAssertLessThanOrEqual(tab.bounds.width, 208)
+        XCTAssertTrue(field.isHiddenOrHasHiddenAncestor)
+        let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        let reload = try XCTUnwrap(buttons.first { $0.toolTip == "Reload Page" })
+        let tab = try XCTUnwrap(reload.superview)
+        let icon = try XCTUnwrap(buttons.first { $0.toolTip == "Edit Address (⌘L)" })
+        XCTAssertNotEqual(icon, reload)
+        XCTAssertLessThanOrEqual(tab.bounds.width, 264)
         XCTAssertEqual(tab.convert(tab.bounds, to: nil).midX, window.frame.width / 2, accuracy: 1)
-        let icon = try XCTUnwrap(tab.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Reload Page" })
-        XCTAssertTrue(icon.trackingAreas.contains { $0.owner as? NSView === tab })
-        func event(_ type: NSEvent.EventType) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
-                                                  windowNumber: window.windowNumber, context: nil,
-                                                  eventNumber: 0, trackingNumber: 0, userData: nil))
-        }
-        tab.mouseExited(with: try event(.mouseExited))
+        XCTAssertGreaterThan(reload.frame.minX, icon.frame.maxX)
         let globe = try XCTUnwrap(icon.image?.tiffRepresentation)
-        tab.mouseEntered(with: try event(.mouseEntered))
-        XCTAssertNotEqual(icon.image?.tiffRepresentation, globe)
         _ = try await browser.webView.evaluateJavaScript("document.title = 'Edited'")
-        icon.performClick(nil)
+        reload.performClick(nil)
         try await waitFor(browser.webView, path: url.path)
         XCTAssertEqual(browser.title, "Local page")
-        tab.mouseExited(with: try event(.mouseExited))
         XCTAssertEqual(icon.image?.tiffRepresentation, globe)
         controller.focusAddress()
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
@@ -515,19 +510,21 @@ final class NavigationTests: XCTestCase {
         typePrefix()
         XCTAssertEqual(editor.string, "127.0")
         XCTAssertTrue(window.isVisible)
-        XCTAssertEqual(model.library.suggestions(for: editor.string, in: model.profile), [second, first])
+        XCTAssertEqual(model.library.suggestions(for: editor.string, in: model.profile).map(\.url), [second, first])
         let popup = try XCTUnwrap(panel())
         let field = try XCTUnwrap(editor.delegate as? NSTextField)
-        let anchor = window.convertToScreen(field.convert(field.bounds, to: nil))
-        XCTAssertEqual(popup.frame.width, max(400, anchor.width), accuracy: 1)
+        let overlay = try XCTUnwrap(field.superview)
+        let anchor = window.convertToScreen(overlay.convert(overlay.bounds, to: nil))
+        XCTAssertEqual(popup.frame.width, max(440, anchor.width), accuracy: 1)
         XCTAssertEqual(popup.frame.midX, anchor.midX, accuracy: 1)
         XCTAssertTrue(window.firstResponder === editor)
-        XCTAssertNil(popup.selection)
+        XCTAssertEqual(popup.selection?.source, .address)
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
-        XCTAssertEqual(popup.selection, second)
+        XCTAssertEqual(popup.selection?.url, second)
         editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         XCTAssertNil(panel())
-        XCTAssertEqual(editor.string, "127.0")
+        XCTAssertTrue(overlay.isHidden)
+        editor = try await focusEditor()
         typePrefix()
         editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
         XCTAssertEqual(editor.string, second.absoluteString)
@@ -545,11 +542,11 @@ final class NavigationTests: XCTestCase {
         let current = try XCTUnwrap(panel())
         let rows = current.contentView?.subviews.compactMap { $0 as? NSButton } ?? []
         let row = try XCTUnwrap(rows.first { $0.title.contains("/second") })
-        XCTAssertEqual(row.frame.width, current.frame.width - 8, accuracy: 1)
+        XCTAssertEqual(row.frame.width, current.frame.width - 12, accuracy: 1)
         row.performClick(nil)
         try await waitFor(browser.webView, path: "/second")
         window.layoutIfNeeded()
-        XCTAssertLessThanOrEqual(field.bounds.width, 208)
+        XCTAssertTrue(overlay.isHidden)
         XCTAssertNil(panel())
 
         // Return with no explicit choice must keep the typed address.
@@ -568,7 +565,8 @@ final class NavigationTests: XCTestCase {
         XCTAssertNil(panel())
         let privateEditor = try XCTUnwrap(window.firstResponder as? NSTextView)
         privateEditor.insertText("127.0", replacementRange: NSRange(location: 0, length: 0))
-        XCTAssertNil(panel())
+        XCTAssertEqual(panel()?.rows.count, 1)
+        XCTAssertEqual(panel()?.selection?.source, .address)
     }
 
     @MainActor @discardableResult

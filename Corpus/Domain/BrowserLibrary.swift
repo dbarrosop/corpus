@@ -10,6 +10,7 @@ struct BrowserLink: Codable, Equatable, Sendable, Identifiable, FetchableRecord,
     let kind: Kind
     let url: URL
     let date: Date
+    let visits: Int
     // Only user-provided bookmark labels are saved. Page titles can include
     // search terms, credentials or one-time codes and stay in memory.
     let label: String?
@@ -41,28 +42,21 @@ final class BrowserLibrary {
         links.filter { $0.kind == kind && $0.profile == profile.id }
     }
 
-    /// Links are already newest-first. Keep that order within each rank,
-    /// without sorting or hitting SQLite on each keystroke.
-    func suggestions(for input: String, in profile: BrowserProfile) -> [URL] {
+    /// Score the in-memory, sanitized links. Frequency matters less as a
+    /// visit ages, and never lifts a substring above a prefix or exact hit.
+    func suggestions(for input: String, in profile: BrowserProfile, kind: BrowserLink.Kind = .history) -> [BrowserLink] {
         let query = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !profile.isPrivate, !query.isEmpty else { return [] }
-        let limit = 6
-        let includesScheme = query.contains("://")
-        var prefixes: [URL] = []
-        var partials: [URL] = []
-        for link in links where link.kind == .history && link.profile == profile.id {
-            let address = link.url.absoluteString.lowercased()
-            guard let scheme = address.range(of: "://") else { continue }
-            let bare = address[scheme.upperBound...]
-            if bare.hasPrefix(query) || (bare.hasPrefix("www.") && bare.dropFirst(4).hasPrefix(query))
-                || (includesScheme && address.hasPrefix(query)) {
-                prefixes.append(link.url)
-                if prefixes.count == limit { break }
-            } else if partials.count < limit && bare.contains(query) {
-                partials.append(link.url)
-            }
+        let now = Date()
+        var hits: [(link: BrowserLink, rank: Int, weight: Double)] = []
+        for link in links where link.kind == kind && link.profile == profile.id {
+            guard let rank = AddressMatch.rank(query, url: link.url, label: link.label) else { continue }
+            let days = max(0, now.timeIntervalSince(link.date)) / 86_400
+            let weight = (1 + log2(Double(max(1, link.visits)))) / (1 + days / 7)
+            hits.append((link, rank, weight))
         }
-        return prefixes + partials.prefix(limit - prefixes.count)
+        hits.sort { $0.rank != $1.rank ? $0.rank > $1.rank : $0.weight > $1.weight }
+        return hits.prefix(6).map(\.link)
     }
 
     func bookmark(_ url: URL, in profile: BrowserProfile) -> BrowserLink? {
@@ -72,10 +66,14 @@ final class BrowserLibrary {
 
     func add(_ url: URL, kind: BrowserLink.Kind, in profile: BrowserProfile, label: String? = nil) {
         guard !profile.isPrivate, let address = url.restorationAddress else { return }
-        let link = BrowserLink(profile: profile.id, kind: kind, url: address, date: Date(),
+        var visits = 1
+        if let index = links.firstIndex(where: { $0.profile == profile.id && $0.kind == kind && $0.url == address }) {
+            let previous = links.remove(at: index)
+            if kind == .history { visits += previous.visits }
+        }
+        let link = BrowserLink(profile: profile.id, kind: kind, url: address, date: Date(), visits: visits,
                                label: kind == .bookmark ? label : nil)
         if kind == .bookmark { bookmarks[profile.id, default: [:]][address] = link }
-        links.removeAll { $0.profile == link.profile && $0.kind == kind && $0.url == link.url }
         links.insert(link, at: 0)
         var expired: BrowserLink?
         if kind == .history, entries(.history, in: profile).count > 1000,

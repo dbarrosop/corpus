@@ -4,10 +4,11 @@ import WebKit
 @MainActor
 final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate {
     private let model: WorkspaceController
-    private let field = NSTextField()
+    private let editor = AddressEditor()
+    private var field: NSTextField { editor.field }
     private let suggestions = AddressSuggestions()
     private let progress = NSProgressIndicator()
-    private lazy var tabs = CompactTabStrip(model: model, field: field, progress: progress)
+    private lazy var tabs = CompactTabStrip(model: model, editor: editor, progress: progress)
     private let bar = NSToolbar(identifier: "Corpus.Navigation")
     private let back = NSToolbarItem(itemIdentifier: .init("Back"))
     private let forward = NSToolbarItem(itemIdentifier: .init("Forward"))
@@ -62,17 +63,18 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         }
         split.menu = menu
 
-        suggestions.onChoose = { [weak self] url in self?.navigate(to: url) }
+        tabs.onEdit = { [weak self] in self?.focusAddress() }
+        suggestions.onChoose = { [weak self] match, flags in self?.choose(match, flags: flags) }
         field.placeholderString = "Search or enter URL"
-        field.alignment = .center
+        field.alignment = .left
         field.isBezeled = false
         field.drawsBackground = false
         field.usesSingleLineMode = true
-        // Explicitly enabling cell scrolling resets the idle display to
-        // hard clipping. The single-line field editor scrolls independently.
-        field.lineBreakMode = .byTruncatingTail
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 14)
+        field.cell?.isScrollable = true
         field.target = self
-        field.action = #selector(submit)
+        field.action = #selector(submitAddress)
         field.delegate = self
         field.setAccessibilityLabel("Address and search")
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -186,7 +188,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     @objc private func invokeExtension(_ item: NSToolbarItem) {
         guard #available(macOS 15.4, *), let host = actionHost as? ExtensionHost,
               let tab = host.window.active, let entry = actions.first(where: { $0.item === item }) else { return }
-        suggestions.dismiss()
+        dismissSuggestions()
         Task {
             guard host.window.active === tab else { return }
             do { try await host.performAction(entry.id, from: item) }
@@ -251,11 +253,10 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         split.isEnabled = model.session.tab != nil
         progress.isHidden = !loading
         progress.doubleValue = session?.webView.estimatedProgress ?? 0
-        field.isEditable = session != nil
-        field.isSelectable = session != nil
         tabs.needsLayout = true
         if forceAddress || field.currentEditor() == nil {
-            suggestions.dismiss()
+            editor.isHidden = true
+            dismissSuggestions()
             field.stringValue = session?.address ?? model.session.tab.map(model.title(for:)) ?? "Corpus"
         }
     }
@@ -267,12 +268,45 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         tabs.needsLayout = true
     }
 
-    func dismissSuggestions() { suggestions.dismiss() }
+    func dismissSuggestions() {
+        editor.inlineSuffix = nil
+        suggestions.dismiss()
+    }
+
+    func repositionSuggestions() {
+        suggestions.position(below: editor)
+    }
+
+    func dismissIfOutside(_ point: NSPoint) {
+        guard !editor.isHidden, !editor.bounds.contains(editor.convert(point, from: nil)) else { return }
+        // Don't interrupt a tab drag; selection changes end editing themselves.
+        guard !tabs.bounds.contains(tabs.convert(point, from: nil)) else { return }
+        field.window?.makeFirstResponder(nil)
+        update(forceAddress: true)
+    }
+
+    func handleReturn(_ flags: NSEvent.ModifierFlags) -> Bool {
+        guard !editor.isHidden, let text = field.currentEditor() as? NSTextView, !text.hasMarkedText() else {
+            return false
+        }
+        submit(text.string, flags: flags)
+        return true
+    }
 
     func focusAddress() {
-        suggestions.dismiss()
-        guard model.browser != nil else { return }
-        tabs.focusAddress()
+        dismissSuggestions()
+        guard let window = tabs.window else { return }
+        if field.currentEditor() == nil { field.stringValue = model.browser?.address ?? "" }
+        editor.isHidden = false
+        tabs.needsLayout = true
+        tabs.layoutSubtreeIfNeeded()
+        // selectText(_:) on the field starts a second edit session, ending
+        // the first one and dismissing the overlay. Select in-place instead.
+        guard window.makeFirstResponder(field), let text = field.currentEditor() as? NSTextView else {
+            editor.isHidden = true
+            return
+        }
+        text.selectAll(nil)
     }
 
     @objc private func toggleAdaptiveDarkMode() { model.browser?.toggleAdaptiveDarkMode() }
@@ -286,60 +320,72 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         model.split(item.tag.isMultiple(of: 2) ? .right : .below, browser: item.tag < 2)
     }
 
-    @objc private func submit() {
-        guard let url = Address.resolve(field.stringValue, engine: model.settings.searchEngine) else {
-            NSSound.beep()
-            return
-        }
-        navigate(to: url)
-    }
+    @objc private func submitAddress() { submit(field.stringValue, flags: []) }
 
-    private func navigate(to url: URL) {
-        suggestions.dismiss()
-        guard let browser = model.browser else { return }
-        field.window?.makeFirstResponder(browser.webView)
-        browser.load(url)
+    private func choose(_ match: AddressMatch, flags: NSEvent.ModifierFlags) {
+        dismissSuggestions()
+        field.window?.makeFirstResponder(model.active?.view)
+        editor.isHidden = true
+        if flags.contains(.option) {
+            model.openPane(.browser(match.url), beside: .right)
+        } else if flags.contains(.command) {
+            model.newBrowser(match.url)
+        } else if case .tab(let pane, _) = match.source {
+            model.focusBrowserPane(pane)
+        } else if let browser = model.browser {
+            browser.load(match.url)
+        } else {
+            model.newBrowser(match.url)
+        }
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        guard let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText(),
-              model.settings.suggestHistory, model.browser != nil else { suggestions.dismiss(); return }
+        guard let text = field.currentEditor() as? NSTextView, !text.hasMarkedText() else {
+            dismissSuggestions()
+            return
+        }
+        let results = model.addressResults(for: text.string)
+        editor.inlineSuffix = results.inlineSuffix
         tabs.layoutSubtreeIfNeeded()
-        suggestions.show(model.library.suggestions(for: editor.string, in: model.profile), below: field)
-    }
-
-    func controlTextDidBeginEditing(_ notification: Notification) {
-        tabs.needsLayout = true
-        field.superview?.needsDisplay = true
+        suggestions.show(results.rows, query: text.string, below: editor)
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
-        suggestions.dismiss()
-        tabs.needsLayout = true
-        field.superview?.needsDisplay = true
+        dismissSuggestions()
+        editor.isHidden = true
+        field.stringValue = model.browser?.address ?? ""
+    }
+
+    private func submit(_ text: String, flags: NSEvent.ModifierFlags) {
+        if let match = suggestions.selection, !match.isTyped {
+            choose(match, flags: flags)
+        } else if let url = Address.resolve(text, engine: model.settings.searchEngine) {
+            choose(AddressMatch(url: url, label: nil, source: .address), flags: flags)
+        } else { NSSound.beep() }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard !textView.hasMarkedText() else { return false }
-        if let completion = suggestions.completion {
-            switch commandSelector {
-            case #selector(NSResponder.moveDown(_:)): suggestions.move(1)
-            case #selector(NSResponder.moveUp(_:)): suggestions.move(-1)
-            case #selector(NSResponder.insertNewline(_:)):
-                guard let url = suggestions.selection else { return false }
-                navigate(to: url)
-            case #selector(NSResponder.insertTab(_:)):
-                textView.insertText(completion.absoluteString,
-                                    replacementRange: NSRange(location: 0, length: textView.string.utf16.count))
-                suggestions.dismiss()
-            case #selector(NSResponder.cancelOperation(_:)): suggestions.dismiss()
-            default: return false
-            }
-            return true
+        switch commandSelector {
+        case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
+            guard !suggestions.rows.isEmpty else { return false }
+            editor.inlineSuffix = nil
+            suggestions.move(commandSelector == #selector(NSResponder.moveDown(_:)) ? 1 : -1)
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            submit(textView.string, flags: NSApp.currentEvent?.modifierFlags ?? [])
+        case #selector(NSResponder.insertTab(_:)):
+            guard let completion = suggestions.completion else { return false }
+            textView.insertText(completion.absoluteString,
+                                replacementRange: NSRange(location: 0, length: textView.string.utf16.count))
+            dismissSuggestions()
+        case #selector(NSResponder.moveRight(_:)):
+            guard let suffix = editor.completion else { return false }
+            textView.insertText(suffix, replacementRange: textView.selectedRange())
+        case #selector(NSResponder.cancelOperation(_:)):
+            field.window?.makeFirstResponder(model.active?.view)
+            update(forceAddress: true)
+        default: return false
         }
-        guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
-        field.window?.makeFirstResponder(model.browser?.webView)
-        update(forceAddress: true)
         return true
     }
 }

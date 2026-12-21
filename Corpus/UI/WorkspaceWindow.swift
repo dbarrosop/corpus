@@ -7,6 +7,8 @@ final class WorkspaceWindow: NSWindow {
     var onCommandChange: ((Bool) -> Void)?
     var onInput: ((UUID, NSEvent) -> Void)?
     var onPalette: (() -> Void)?
+    var onAddressReturn: ((NSEvent.ModifierFlags) -> Bool)?
+    var onMouseDown: ((NSPoint) -> Void)?
     private(set) weak var pageEscape: NSEvent?
     private weak var shortcutPage: WKWebView?
     private var shortcutTime: TimeInterval = 0
@@ -21,6 +23,7 @@ final class WorkspaceWindow: NSWindow {
             onCommandChange?(event.modifierFlags.contains(.command))
         } else if event.type == .leftMouseDown || event.type == .rightMouseDown {
             shortcutPage = nil
+            onMouseDown?(event.locationInWindow)
             trackPane(contentView?.hitTest(event.locationInWindow), input: event)
         } else if event.type == .keyDown,
                   !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v" {
@@ -92,6 +95,10 @@ final class WorkspaceWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
         if handlePaletteShortcut(event, flags: flags) { return true }
+        // Modified Return can be handled by the menu system before the
+        // text view gets a chance to interpret the editor command.
+        if event.type == .keyDown, event.keyCode == 36 || event.keyCode == 76,
+           flags == .command || flags == .option, onAddressReturn?(flags) == true { return true }
         // AppKit field editors can otherwise consume Control-Tab as focus
         // traversal. No other Control sequences are reserved by the host.
         if event.keyCode == 48, flags == [.control] || flags == [.control, .shift], let onCycle {
@@ -155,6 +162,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.onCycle = { [weak model] in model?.cycle($0) }
         window.onCommandChange = { [weak navigation] in navigation?.showTabShortcuts($0) }
         window.onPalette = { [weak self] in self?.showPalette() }
+        window.onAddressReturn = { [weak navigation] in navigation?.handleReturn($0) ?? false }
+        window.onMouseDown = { [weak navigation] in navigation?.dismissIfOutside($0) }
         model.onUpdate = { [weak self] in self?.update($0) }
         model.onSaveError = { [weak self] in self?.report($0) }
     }
@@ -203,7 +212,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         navigation.showTabShortcuts(false)
         navigation.dismissSuggestions()
     }
-    func windowWillStartLiveResize(_ notification: Notification) { navigation.dismissSuggestions() }
+    func windowDidResize(_ notification: Notification) { navigation.repositionSuggestions() }
 
     func windowDidChangeScreen(_ notification: Notification) {
         for pane in model.session.tab?.root.panes ?? [] {
@@ -251,7 +260,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func focusAddress() {
-        if model.browser == nil { model.newBrowser() }
+        // A terminal can open a URL beside itself without creating an
+        // intermediate blank tab. Escape leaves the terminal untouched.
         navigation.focusAddress()
     }
 }

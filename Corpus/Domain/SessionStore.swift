@@ -40,9 +40,13 @@ final class SessionStore: Sendable {
                 CREATE TABLE IF NOT EXISTS running (id INTEGER PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS browserLink (
                     profile BLOB NOT NULL, kind TEXT NOT NULL, url TEXT NOT NULL,
-                    date DATETIME NOT NULL, label TEXT, PRIMARY KEY (profile, kind, url)
+                    date DATETIME NOT NULL, label TEXT, visits INTEGER NOT NULL DEFAULT 1,
+                    PRIMARY KEY (profile, kind, url)
                 );
                 """)
+            if try !db.columns(in: "browserLink").contains(where: { $0.name == "visits" }) {
+                try db.execute(sql: "ALTER TABLE browserLink ADD COLUMN visits INTEGER NOT NULL DEFAULT 1")
+            }
         }
     }
 

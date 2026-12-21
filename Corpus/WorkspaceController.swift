@@ -435,26 +435,34 @@ final class WorkspaceController {
         openPane(.browser(url), beside: direction)
     }
 
+    // Live navigation can get ahead of the coalesced session update.
+    // Restored and hibernated panes only have their session address.
+    func browserAddress(for pane: Pane) -> URL? {
+        if case .browser(let browser) = live[pane.id], let url = browser.currentURL { return url }
+        return pane.content.pageURL
+    }
+
+    func focusBrowserPane(_ id: UUID) {
+        guard let (group, index) = session.location(of: id) else { return }
+        let workspace = session.workspaces[group]
+        let tab = workspace.tabs[index]
+        guard workspace.effectiveProfileID == profile.id, tab.root.pane(id)?.content.isBrowser == true else { return }
+        // Switching to a browser result mustn't launch an adjacent saved shell or SSH session.
+        let dormantTerminal = tab.root.panes.contains { !$0.content.isBrowser && live[$0.id] == nil }
+        selectPane(id, zoomed: dormantTerminal)
+    }
+
     private func focusOpenLink(_ url: URL) -> Bool {
         let target = Address.linkKey(url)
         func matches(_ pane: Pane) -> Bool {
-            guard case .browser(var address) = pane.content else { return false }
-            // Live navigation can get ahead of the coalesced session update.
-            // Restored and hibernated panes only have their session address.
-            if case .browser(let browser) = live[pane.id] {
-                address = browser.currentURL ?? address
-            }
-            return address.map(Address.linkKey) == target
+            browserAddress(for: pane).map(Address.linkKey) == target
         }
 
         func focusMatch(in tab: Tab) -> Bool {
             let panes = tab.root.panes
             guard let id = matches(tab.current) ? tab.focus : panes.first(where: matches)?.id else { return false }
             if session.tab?.focus == id, live[id] != nil { return true }
-            // Opening a link must not start a saved shell or SSH connection
-            // alongside it. Restore those panes when the user unzooms.
-            let dormantTerminal = panes.contains { !$0.content.isBrowser && live[$0.id] == nil }
-            selectPane(id, zoomed: dormantTerminal)
+            focusBrowserPane(id)
             return true
         }
 

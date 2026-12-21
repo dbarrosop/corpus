@@ -68,21 +68,21 @@ final class BrowserStoreTests: XCTestCase {
         library.add(newer, kind: .history, in: .standard)
         library.add(partial, kind: .history, in: .standard)
         library.add(older, kind: .history, in: other)
-        XCTAssertEqual(library.suggestions(for: " ExAmPLe ", in: .standard), [newer, older, partial])
-        XCTAssertEqual(library.suggestions(for: "example.org/d", in: .standard), [older])
-        XCTAssertEqual(library.suggestions(for: "https://example.net", in: .standard), [newer])
+        XCTAssertEqual(library.suggestions(for: " ExAmPLe ", in: .standard).map(\.url), [newer, older, partial])
+        XCTAssertEqual(library.suggestions(for: "example.org/d", in: .standard).map(\.url), [older])
+        XCTAssertEqual(library.suggestions(for: "https://example.net", in: .standard).map(\.url), [newer])
         XCTAssertTrue(library.suggestions(for: " ", in: .standard).isEmpty)
         XCTAssertTrue(library.suggestions(for: "example", in: .ephemeral).isEmpty)
         for index in 0..<8 {
             let url = try XCTUnwrap(URL(string: "http://localhost:3000/page\(index)?token=secret"))
             library.add(url, kind: .history, in: .standard)
         }
-        let matches = library.suggestions(for: "localhost:3", in: .standard)
+        let matches = library.suggestions(for: "localhost:3", in: .standard).map(\.url)
         XCTAssertEqual(matches.count, 6)
         XCTAssertEqual(matches.first?.absoluteString, "http://localhost:3000/page7")
         library.clearHistory(in: .standard)
         XCTAssertTrue(library.suggestions(for: "example", in: .standard).isEmpty)
-        XCTAssertEqual(library.suggestions(for: "example", in: other), [older])
+        XCTAssertEqual(library.suggestions(for: "example", in: other).map(\.url), [older])
     }
 
     func testInterruptedLaunchAndCorruptSnapshotRecovery() throws {

@@ -10,20 +10,11 @@ final class CompactNavigationTests: XCTestCase {
                     let layout = CompactTabLayout(width: width, count: count, selected: selection)
                     XCTAssertTrue(layout.visible.contains(selection))
                     XCTAssertEqual(layout.overflow, layout.visible.count != count)
-                    XCTAssertGreaterThanOrEqual(layout.activeWidth, min(164, width - 56))
-                    XCTAssertLessThanOrEqual(layout.activeWidth, 208)
+                    XCTAssertGreaterThanOrEqual(layout.activeWidth, min(184, width - 56))
+                    XCTAssertLessThanOrEqual(layout.activeWidth, 264)
                     XCTAssertLessThanOrEqual(layout.siblingWidth, 152)
                     XCTAssertGreaterThanOrEqual(layout.startX, 0)
                     XCTAssertLessThanOrEqual(layout.controlsX + (layout.overflow ? 56 : 28), width)
-
-                    let editing = CompactTabLayout(width: width, count: count, selected: selection, editing: true)
-                    XCTAssertTrue(editing.visible.contains(selection))
-                    XCTAssertEqual(editing.overflow, editing.visible.count != count)
-                    XCTAssertGreaterThanOrEqual(editing.activeWidth, min(400, width - 56))
-                    XCTAssertGreaterThanOrEqual(editing.activeWidth, layout.activeWidth)
-                    XCTAssertLessThanOrEqual(editing.activeWidth, 600)
-                    XCTAssertGreaterThanOrEqual(editing.startX, 0)
-                    XCTAssertLessThanOrEqual(editing.controlsX + (editing.overflow ? 56 : 28), width)
                 }
             }
         }
@@ -31,7 +22,7 @@ final class CompactNavigationTests: XCTestCase {
         for count in 1...4 {
             let layout = CompactTabLayout(width: 1000, count: count, selected: 0, center: 420)
             XCTAssertEqual((layout.startX + layout.controlsX) / 2, 420)
-            XCTAssertEqual(layout.activeWidth, 208)
+            XCTAssertEqual(layout.activeWidth, 264)
         }
     }
 
@@ -87,7 +78,7 @@ final class CompactNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testAddressExpandsOnFocusAndShrinksWhenEditingEnds() throws {
+    func testEditorFloatsOverStableTabsAndSurvivesResize() throws {
         var state = Session()
         for _ in 0..<12 { state.workspace.insert(Tab(.browser(nil))) }
         let model = WorkspaceController(session: state)
@@ -101,7 +92,14 @@ final class CompactNavigationTests: XCTestCase {
         strip.layoutSubtreeIfNeeded()
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         let field = try XCTUnwrap(editor.delegate as? NSTextField)
-        let tab = try XCTUnwrap(field.superview)
+        let overlay = try XCTUnwrap(field.superview as? AddressEditor)
+        let icon = try XCTUnwrap(strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+            .first { $0.toolTip == "Edit Address (⌘L)" })
+        let tab = try XCTUnwrap(icon.superview)
+        func frames() -> [NSRect] {
+            strip.subviews.filter { $0 !== overlay && !$0.isHidden }.map(\.frame)
+        }
+        let stable = frames()
         let expanded = field.bounds.width
         XCTAssertGreaterThan(expanded, 320)
         XCTAssertGreaterThan(editor.visibleRect.width, 310)
@@ -111,8 +109,9 @@ final class CompactNavigationTests: XCTestCase {
         window.makeFirstResponder(model.browser?.webView)
         strip.layoutSubtreeIfNeeded()
         XCTAssertNil(field.currentEditor())
-        XCTAssertLessThanOrEqual(tab.bounds.width, 208)
-        let compact = field.bounds.width
+        XCTAssertTrue(overlay.isHidden)
+        XCTAssertLessThanOrEqual(tab.bounds.width, 264)
+        XCTAssertEqual(frames(), stable)
         controller.focusAddress()
         strip.layoutSubtreeIfNeeded()
         XCTAssertEqual(field.bounds.width, expanded)
@@ -123,7 +122,8 @@ final class CompactNavigationTests: XCTestCase {
         window.setContentSize(NSSize(width: 720, height: 480))
         window.layoutIfNeeded()
         strip.layoutSubtreeIfNeeded()
-        XCTAssertLessThanOrEqual(tab.frame.maxX, strip.bounds.maxX)
+        XCTAssertLessThanOrEqual(overlay.frame.maxX, strip.bounds.maxX)
+        XCTAssertFalse(overlay.isHidden)
         XCTAssertTrue(window.firstResponder === focused)
         XCTAssertEqual(focused.string, query)
         window.setContentSize(originalSize)
@@ -133,10 +133,11 @@ final class CompactNavigationTests: XCTestCase {
         XCTAssertEqual(focused.string, query)
         focused.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         strip.layoutSubtreeIfNeeded()
-        XCTAssertEqual(field.bounds.width, compact)
+        XCTAssertTrue(overlay.isHidden)
+        XCTAssertEqual(frames(), stable)
         XCTAssertEqual(field.stringValue, "")
 
-        let point = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+        let point = tab.convert(NSPoint(x: tab.bounds.midX, y: tab.bounds.midY), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             let click = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -147,6 +148,12 @@ final class CompactNavigationTests: XCTestCase {
         XCTAssertNotNil(field.currentEditor())
         XCTAssertEqual(field.bounds.width, expanded)
         XCTAssertEqual(model.live.count, 1)
+    }
+
+    @MainActor
+    private func hoverEvent(_ window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
     }
 
     @MainActor
@@ -167,6 +174,10 @@ final class CompactNavigationTests: XCTestCase {
         let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
         let close = try XCTUnwrap(buttons.first { $0.toolTip == "Close Tab" })
         let tab = try XCTUnwrap(model.session.tab)
+        window.makeFirstResponder(model.browser?.webView)
+        let cell = try XCTUnwrap(close.superview)
+        XCTAssertTrue(close.isHidden)
+        cell.mouseEntered(with: try hoverEvent(window))
         model.togglePin(tab.id)
         strip.layoutSubtreeIfNeeded()
         XCTAssertTrue(close.isHidden)
@@ -201,10 +212,8 @@ final class CompactNavigationTests: XCTestCase {
         model.renameTab(first, name: "First")
         model.renameTab(last, name: "Last")
         window.layoutIfNeeded()
-        controller.focusAddress()
+        window.makeFirstResponder(model.browser?.webView)
         strip.layoutSubtreeIfNeeded()
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
-        editor.insertText("draft", replacementRange: NSRange(location: NSNotFound, length: 0))
         let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
         let source = try XCTUnwrap(buttons.first { $0.toolTip == "First" })
         let target = try XCTUnwrap(buttons.first { $0.toolTip == "Last" })
@@ -231,11 +240,11 @@ final class CompactNavigationTests: XCTestCase {
         try drag(source, over: target)
         XCTAssertEqual(model.session.workspace.tabs.map(\.id), [middle, last, first])
         XCTAssertEqual(model.session.tab?.id, middle)
-        let field = try XCTUnwrap(editor.delegate as? NSTextField)
-        let icon = try XCTUnwrap(buttons.first { $0.superview === field.superview && $0.toolTip != "Close Tab" })
-        let close = try XCTUnwrap(buttons.first { $0.superview === field.superview && $0.toolTip == "Close Tab" })
+        let icon = try XCTUnwrap(buttons.first { $0.toolTip == "Edit Address (⌘L)" })
+        let close = try XCTUnwrap(buttons.first { $0.superview === icon.superview && $0.toolTip == "Close Tab" })
+        icon.superview?.mouseEntered(with: try hoverEvent(window))
+        strip.layoutSubtreeIfNeeded()
         XCTAssertTrue(strip.hitTest(close.convert(NSPoint(x: 10, y: 10), to: container)) === close)
-        XCTAssertFalse(strip.hitTest(field.convert(NSPoint(x: 12, y: 8), to: container)) === field.superview)
         try drag(icon, over: source)
         XCTAssertEqual(model.session.workspace.tabs.map(\.id), [last, first, middle])
         model.togglePin(first)
@@ -244,12 +253,24 @@ final class CompactNavigationTests: XCTestCase {
         XCTAssertEqual(model.session.workspace.tabs.map(\.id), [first, last, middle])
         try drag(icon, over: source)
         XCTAssertEqual(model.session.workspace.tabs.map(\.id), [first, middle, last])
+
+        // While the overlay owns text selection, sidebar reordering must
+        // still preserve the draft and the same field editor.
+        controller.focusAddress()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("draft", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(model.moveTab(last, to: state.selectedWorkspace, relativeTo: middle))
+        strip.layoutSubtreeIfNeeded()
+        XCTAssertEqual(model.session.workspace.tabs.map(\.id), [first, last, middle])
         XCTAssertEqual(model.session.tab?.id, middle)
         XCTAssertEqual(model.live.count, 1)
         XCTAssertTrue(window.firstResponder === editor)
         XCTAssertEqual(editor.string, "draft")
     }
 
+}
+
+extension CompactNavigationTests {
     @MainActor
     func testTerminalAlertsUpdateLiveTabsWithoutDisruptingAddressEditing() throws {
         let model = WorkspaceController(session: Session())
@@ -270,7 +291,8 @@ final class CompactNavigationTests: XCTestCase {
 
         func badges() -> [NSImageView] {
             strip.layoutSubtreeIfNeeded()
-            return strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSImageView }.filter { !$0.isHidden }
+            return strip.subviews.filter { !($0 is AddressEditor) }.flatMap(\.subviews)
+                .compactMap { $0 as? NSImageView }.filter { !$0.isHidden }
         }
         XCTAssertTrue(badges().isEmpty)
         terminal.onCommandFinished?(0, 10_000_000_000)
@@ -329,8 +351,8 @@ final class CompactNavigationTests: XCTestCase {
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         let field = try XCTUnwrap(editor.delegate as? NSTextField)
         XCTAssertTrue(field.isDescendant(of: strip))
-        XCTAssertEqual(field.alignment, .center)
-        XCTAssertEqual(field.convert(field.bounds, to: nil).midX, window.frame.width / 2, accuracy: 1)
+        XCTAssertEqual(field.alignment, .left)
+        XCTAssertTrue(field.superview is AddressEditor)
         editor.insertText("https://example.org/doc", replacementRange: NSRange(location: 0, length: 0))
         model.togglePin(first)
         strip.layoutSubtreeIfNeeded()
@@ -342,8 +364,9 @@ final class CompactNavigationTests: XCTestCase {
         let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
         let docs = try XCTUnwrap(buttons.first { $0.toolTip == "Documentation" })
         let dashboard = try XCTUnwrap(buttons.first { $0.toolTip == "Project Dashboard" })
-        XCTAssertLessThan(docs.convert(NSPoint.zero, to: strip).x, field.convert(NSPoint.zero, to: strip).x)
-        XCTAssertGreaterThan(dashboard.convert(NSPoint.zero, to: strip).x, field.convert(NSPoint.zero, to: strip).x)
+        let active = try XCTUnwrap(buttons.first { $0.toolTip == "Edit Address (⌘L)" }?.superview)
+        XCTAssertLessThan(docs.convert(NSPoint.zero, to: strip).x, active.frame.minX)
+        XCTAssertGreaterThan(dashboard.convert(NSPoint.zero, to: strip).x, active.frame.maxX)
         XCTAssertEqual(model.live.count, 1)
         docs.performClick(nil)
         XCTAssertEqual(model.session.tab?.id, first)
@@ -393,7 +416,7 @@ extension CompactNavigationTests {
         }
         let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
         let terminal = try XCTUnwrap(buttons.first { $0.toolTip == "Build" })
-        let address = try XCTUnwrap(buttons.first { $0.toolTip == "Reload Page" })
+        let address = try XCTUnwrap(buttons.first { $0.toolTip == "Edit Address (⌘L)" })
         let terminalIcon = try XCTUnwrap(terminal.image?.tiffRepresentation)
         let addressIcon = try XCTUnwrap(address.image?.tiffRepresentation)
         try flags(.command)

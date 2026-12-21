@@ -58,6 +58,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
             edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
         }
 
+        command(edit, "Copy Page URL", "c", #selector(copyPageURL), [.command, .shift])
         edit.addItem(.separator())
         command(edit, "Find in Page…", "f", #selector(findInPage))
         command(edit, "Find Next", "g", #selector(findNext))
@@ -134,6 +135,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         case #selector(openProjectFolder): return !model.profile.isPrivate
         case #selector(revealWorkspace): return model.session.workspace.directory != nil
         case #selector(reopen): return model.canReopen
+        case #selector(copyPageURL): return model.browser?.currentURL?.isWebAddress == true
         case #selector(copyAsCurl): return model.browser?.webView.url?.isWebAddress == true
         case #selector(openSelectionBeside), #selector(openLocalServer): return model.terminal != nil
         case #selector(toggleAdaptiveDarkMode):
@@ -193,6 +195,11 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         else { model.closeActive() }
     }
     @objc private func location() { focusAddress() }
+    @objc private func copyPageURL() {
+        guard let url = model.browser?.currentURL, url.isWebAddress else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+    }
     @objc private func reload() { model.browser?.reload() }
     @objc private func toggleAdaptiveDarkMode() { model.browser?.toggleAdaptiveDarkMode() }
     @objc private func sidebar() { model.toggleSidebar() }

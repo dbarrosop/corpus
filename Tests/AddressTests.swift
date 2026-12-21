@@ -30,6 +30,22 @@ final class AddressTests: XCTestCase {
         }
     }
 
+    func testChatGPTExplanationEncodesOnePromptWithTheFullURL() throws {
+        let page = try XCTUnwrap(URL(string: "https://example.test/a%20b/C++?q=a%2Bb&mode=one+two#part"))
+        let link = try XCTUnwrap(Address.chatGPTExplanation(for: page))
+        let parts = try XCTUnwrap(URLComponents(url: link, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(parts.scheme, "https")
+        XCTAssertEqual(parts.host, "chatgpt.com")
+        XCTAssertEqual(parts.path, "/")
+        XCTAssertNil(parts.fragment)
+        XCTAssertFalse(link.absoluteString.contains("+"))
+        XCTAssertEqual(parts.queryItems, [URLQueryItem(name: "q", value: "explain " + page.absoluteString)])
+        XCTAssertEqual(link.restorationAddress?.absoluteString, "https://chatgpt.com/")
+        for value in ["file:///tmp/test", "about:blank", "https://user:pass@example.test/"] {
+            XCTAssertNil(Address.chatGPTExplanation(for: try XCTUnwrap(URL(string: value))))
+        }
+    }
+
     func testAddresses() {
         XCTAssertEqual(Address.resolve(" localhost:3000/api ")?.absoluteString, "http://localhost:3000/api")
         XCTAssertEqual(Address.resolve("[::1]:8080")?.scheme, "http")

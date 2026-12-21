@@ -2,6 +2,59 @@ import AppKit
 import SwiftUI
 import WebKit
 
+extension WorkspaceController {
+    private func needsChatGPTConfirmation(_ page: URL) -> Bool {
+        profile.isPrivate || page.restorationAddress != page || BrowserPrompts.isLoopback(page.host ?? "")
+    }
+
+    struct ChatGPTPage: Equatable {
+        let tab: UUID
+        let pane: UUID
+        let url: URL
+    }
+
+    func chatGPTPages(in tabs: [Tab]) -> [ChatGPTPage] {
+        tabs.compactMap { tab in
+            guard let page = browserAddress(for: tab.current), page.isWebAddress else { return nil }
+            return ChatGPTPage(tab: tab.id, pane: tab.focus, url: page)
+        }
+    }
+
+    func explainTabsInChatGPT(_ ids: Set<UUID>, confirm: @MainActor ([URL]) -> Bool = BrowserPrompts.confirmChatGPT) -> Bool {
+        let pages = chatGPTPages(in: session.tabs(matching: ids))
+        guard !pages.isEmpty else { return false }
+        let urls = pages.map(\.url)
+        if urls.contains(where: needsChatGPTConfirmation) {
+            guard confirm(urls), chatGPTPages(in: session.tabs(matching: ids)) == pages else { return false }
+        }
+        var links: [UUID: URL] = [:]
+        for page in pages {
+            guard let link = Address.chatGPTExplanation(for: page.url) else { return false }
+            links[page.tab] = link
+        }
+        openBrowserSplits(links)
+        return true
+    }
+
+    func explainInChatGPT(_ id: UUID, confirm: @MainActor (URL) -> Bool = { BrowserPrompts.confirmChatGPT([$0]) }) {
+        func sourceURL() -> URL? {
+            guard let (group, tab) = session.location(of: id) else { return nil }
+            let workspace = session.workspaces[group]
+            guard workspace.effectiveProfileID == profile.id, let pane = workspace.tabs[tab].root.pane(id) else { return nil }
+            return browserAddress(for: pane)
+        }
+
+        guard let page = sourceURL(), let link = Address.chatGPTExplanation(for: page) else { return }
+        // Query strings, fragments and sign-in links can carry credentials.
+        // Recheck the page after the confirmation's nested event loop.
+        if needsChatGPTConfirmation(page) {
+            guard confirm(page), sourceURL() == page else { return }
+        }
+        if session.tab?.focus != id { selectPane(id) }
+        openLink(link, beside: .right)
+    }
+}
+
 extension WorkspaceWindowController {
     @objc func findInPage() {
         guard let browser = model.browser else { return }

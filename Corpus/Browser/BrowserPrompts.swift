@@ -50,6 +50,23 @@ enum BrowserPrompts {
         ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host.lowercased())
     }
 
+    static func confirmChatGPT(_ pages: [URL]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = pages.count == 1 ? "Share this URL with ChatGPT?" : "Share \(pages.count) URLs with ChatGPT?"
+        alert.informativeText = "ChatGPT will receive each full address, which may contain private information. "
+            + "Corpus won’t send the page contents."
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 380, height: 44 * min(pages.count, 5))
+        guard let addresses = scroll.documentView as? NSTextView else { return false }
+        addresses.isEditable = false
+        addresses.font = .systemFont(ofSize: 12)
+        addresses.string = pages.map(\.absoluteString).joined(separator: "\n\n")
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: pages.count == 1 ? "Share URL" : "Share URLs")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     static func allowRequest(_ origin: WKSecurityOrigin, frame: WKFrameInfo, in view: WKWebView) -> Bool {
         guard canPrompt(view.window), frame.isMainFrame, let url = view.url, url.isWebAddress,
               origin.protocol == url.scheme, origin.host == url.host,

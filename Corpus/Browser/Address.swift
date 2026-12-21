@@ -12,10 +12,19 @@ enum Address {
         if ["javascript:", "data:", "file:", "about:"].contains(where: text.lowercased().hasPrefix) {
             return nil
         }
+        return query(text, at: engine.endpoint)
+    }
+
+    static func chatGPTExplanation(for page: URL) -> URL? {
+        guard page.isWebAddress else { return nil }
+        return query("explain \(page.absoluteString)", at: ("chatgpt.com", "/"))
+    }
+
+    private static func query(_ text: String, at endpoint: (host: String, path: String)) -> URL? {
         var search = URLComponents()
         search.scheme = "https"
-        search.host = engine.endpoint.host
-        search.path = engine.endpoint.path
+        search.host = endpoint.host
+        search.path = endpoint.path
         search.queryItems = [URLQueryItem(name: "q", value: text)]
         search.percentEncodedQuery = search.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return search.url

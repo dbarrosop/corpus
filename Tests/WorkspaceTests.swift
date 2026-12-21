@@ -5,6 +5,85 @@ import XCTest
 
 final class WorkspaceTests: XCTestCase {
     @MainActor
+    func testExplainInChatGPTCommandSplitsTheCurrentPageToTheRight() throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        defer { controller.window?.orderOut(nil); model.shutdown() }
+        model.showSelection()
+        let menu = controller.makeMenu()
+        let title = "Explain in ChatGPT"
+        let item = try XCTUnwrap(menu.item(withTitle: "Browser")?.submenu?.item(withTitle: title))
+        XCTAssertFalse(controller.validateMenuItem(item))
+        XCTAssertFalse(controller.paletteItems(in: menu).contains { $0.title == title })
+
+        let page = try XCTUnwrap(URL(string: "https://example.test/guide"))
+        let original = try XCTUnwrap(model.browser)
+        original.load(page)
+        XCTAssertTrue(controller.validateMenuItem(item))
+        let command = try XCTUnwrap(controller.paletteItems(in: menu).first { $0.title == title })
+        command.run()
+        // Check the requested address without waiting for external navigation.
+        model.browser?.webView.stopLoading()
+        original.webView.stopLoading()
+        let tab = try XCTUnwrap(model.session.tab)
+        guard case let .split(_, .right, _, .leaf(left), .leaf(right)) = tab.root else {
+            return XCTFail("Expected ChatGPT beside the page")
+        }
+        XCTAssertEqual(model.session.workspace.tabs.count, 1)
+        XCTAssertEqual(left.content, .browser(page))
+        XCTAssertEqual(tab.focus, right.id)
+        XCTAssertEqual(model.browser?.requestedURL, Address.chatGPTExplanation(for: page))
+        XCTAssertTrue(model.browser?.context === original.context)
+        model.focus(left.id)
+        XCTAssertTrue(model.browser === original)
+    }
+
+    @MainActor
+    func testExplainInChatGPTTargetsClickedPaneOnlyAfterConfirmation() throws {
+        let page = try XCTUnwrap(URL(string: "https://example.test/article?id=12#results"))
+        var state = Session()
+        var source = Tab(.browser(page))
+        let id = source.focus
+        source.split(.below, adding: .browser(nil))
+        state.workspace.insert(source)
+        state.workspace.insert(Tab(.browser(nil)))
+        let model = WorkspaceController(session: state)
+        defer { model.shutdown() }
+        var asked: URL?
+        model.explainInChatGPT(id) { asked = $0; return false }
+        XCTAssertEqual(asked, page)
+        XCTAssertEqual(model.session, state)
+        XCTAssertTrue(model.live.isEmpty)
+
+        model.explainInChatGPT(id) { $0 == page }
+        model.browser?.webView.stopLoading()
+        let tab = try XCTUnwrap(model.session.tab)
+        XCTAssertEqual(tab.id, source.id)
+        XCTAssertEqual(tab.root.panes.map(\.id), [id, tab.focus, source.focus])
+        XCTAssertEqual(model.browser?.requestedURL, Address.chatGPTExplanation(for: page))
+        XCTAssertTrue(model.session.isValid)
+    }
+
+    @MainActor
+    func testExplainInChatGPTRejectsAClosedSourceAndConfirmsPrivatePages() throws {
+        var state = Session()
+        let page = try XCTUnwrap(URL(string: "https://example.test/guide"))
+        var group = Workspace(name: "Private", profileID: BrowserProfile.ephemeral.id)
+        let tab = Tab(.browser(page))
+        group.insert(tab)
+        state.workspaces.append(group)
+        state.selectedWorkspace = group.id
+        let model = WorkspaceController(session: state)
+        defer { model.shutdown() }
+        model.explainInChatGPT(tab.focus) { _ in
+            model.closeTab(tab.id)
+            return true
+        }
+        XCTAssertEqual(model.session.workspaces, [state.workspaces[0]])
+        XCTAssertFalse(model.hasSplit)
+    }
+
+    @MainActor
     func testLibraryAndFindCommands() async throws {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)

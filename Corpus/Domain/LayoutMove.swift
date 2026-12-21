@@ -18,7 +18,47 @@ enum LayoutDestination: Equatable, Sendable {
     case join(tab: UUID, pane: UUID? = nil, before: Bool = false, direction: SplitDirection = .right)
 }
 
+enum TabMoveTarget {
+    case workspace(UUID)
+    case newWorkspace(String)
+}
+
 extension Session {
+    /// Resolve IDs in sidebar order, not click order. Stage the whole edit so a
+    /// stale menu action can't leave a partial move or an empty new workspace.
+    mutating func moveTabs(_ ids: Set<UUID>, to destination: TabMoveTarget) -> Bool {
+        guard !ids.isEmpty else { return false }
+        let groups = profileWorkspaces
+        var next = self
+        let target: UUID
+        switch destination {
+        case .workspace(let id):
+            guard groups.contains(where: { $0.id == id }) else { return false }
+            target = id
+        case .newWorkspace(let name):
+            let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return false }
+            let group = Workspace(name: name, profileID: workspace.effectiveProfileID)
+            next.workspaces.append(group)
+            target = group.id
+        }
+
+        // Reuse the single-tab rules for pins, source selection and following
+        // the active tab. Tabs already at the destination stay in place.
+        var remaining = ids
+        var moved = false
+        for group in groups {
+            for tab in group.tabs where remaining.remove(tab.id) != nil {
+                if group.id == target { continue }
+                guard next.moveTab(tab.id, to: target) else { return false }
+                moved = true
+            }
+        }
+        guard moved, remaining.isEmpty else { return false }
+        self = next
+        return true
+    }
+
     /// Validate the complete move before removing anything. No close history,
     /// teardown, or changes to the IDs of moved tabs, dividers or panes.
     mutating func move(_ item: LayoutItem, to destination: LayoutDestination) -> Bool {
@@ -77,6 +117,7 @@ extension Session {
         }
         selectedWorkspace = workspaces[target].id
         workspaces[target].expanded = true
+        removeEmptyPrivateWorkspace(at: group)
         return true
     }
 }

@@ -511,6 +511,20 @@ final class WorkspaceController {
         if case .terminal = content, !profile.isPrivate { onTerminalOpened?() }
     }
 
+    func openBrowserSplits(_ urls: [UUID: URL]) {
+        let active = session.tab?.id
+        for (id, url) in urls {
+            guard let (group, index) = session.tabLocation(id),
+                  session.workspaces[group].effectiveProfileID == profile.id else { continue }
+            session.workspaces[group].tabs[index].split(.right, adding: .browser(url))
+            // Start the new page, not every restored pane in a background tab.
+            let pane = session.workspaces[group].tabs[index].current
+            live[pane.id] = makeLive(pane)
+        }
+        if let active, urls[active] != nil { showSelection() }
+        else { onUpdate?(.status) }
+    }
+
     func addProject(_ project: Project) {
         session.workspaces.append(project.workspace)
         select(project.workspace.id)
@@ -542,6 +556,25 @@ final class WorkspaceController {
         onUpdate?(.status)
     }
 
+    func setPinned(_ pinned: Bool, for ids: Set<UUID>) {
+        let tabs = session.tabs(matching: ids)
+        // Unpinning inserts at the front of the ordinary tabs.
+        for tab in pinned ? tabs : tabs.reversed() where tab.isPinned != pinned {
+            session.togglePin(tab.id)
+        }
+        onUpdate?(.status)
+    }
+
+    @discardableResult
+    func moveTabs(_ ids: Set<UUID>, to destination: TabMoveTarget) -> Bool {
+        let active = session.tab?.id
+        guard session.moveTabs(ids, to: destination) else { return false }
+        // Refresh the workspace picker without replacing or refocusing live panes.
+        if active == session.tab?.id { onUpdate?(.sidebar) }
+        else { showSelection() }
+        return true
+    }
+
     @discardableResult
     func moveTab(_ id: UUID, to workspace: UUID, relativeTo anchor: UUID? = nil, after: Bool = false) -> Bool {
         move(.tab(id), to: .insert(workspace: workspace, anchor: anchor, after: after))
@@ -552,7 +585,7 @@ final class WorkspaceController {
         let old = session.tab?.id
         guard session.move(item, to: destination) else { return false }
         if case .tab = item, case .insert = destination, old == session.tab?.id {
-            onUpdate?(.status)
+            onUpdate?(.sidebar)
             return true
         }
         showSelection()
@@ -615,7 +648,7 @@ final class WorkspaceController {
     private func closePane(_ id: UUID, confirm: Bool = true) {
         guard !confirm || confirmClose([id]), let (group, tab) = session.location(of: id) else { return }
         if !session.workspaces[group].tabs[tab].removePane(id) {
-            removeTab(group, tab)
+            removeTabs([session.workspaces[group].tabs[tab].id])
         } else {
             release(id)
             if session.tab?.id == session.workspaces[group].tabs[tab].id { showSelection() }
@@ -623,13 +656,30 @@ final class WorkspaceController {
         }
     }
 
-    func closeTab(_ id: UUID) {
-        guard let group = session.workspaces.firstIndex(where: { $0.tabs.contains { $0.id == id } }),
-              let tab = session.workspaces[group].tabs.firstIndex(where: { $0.id == id }),
-              confirmClose(session.workspaces[group].tabs[tab].root.panes.map(\.id)),
-              session.workspaces[group].tabs.indices.contains(tab),
-              session.workspaces[group].tabs[tab].id == id else { return }
-        removeTab(group, tab)
+    func closeTab(_ id: UUID) { closeTabs([id]) }
+
+    @discardableResult
+    func closeTabs(_ ids: Set<UUID>, confirm: (([UUID]) -> Bool)? = nil) -> Bool {
+        let tabs = session.tabs(matching: ids)
+        let panes = tabs.map { $0.root.panes.map(\.id) }
+        guard !tabs.isEmpty, (confirm ?? confirmClose)(panes.flatMap { $0 }) else { return false }
+        // A terminal confirmation runs a nested event loop. Never close a
+        // new pane or a different selection on the strength of the old prompt.
+        let current = session.tabs(matching: ids)
+        guard tabs.map(\.id) == current.map(\.id), panes == current.map({ $0.root.panes.map(\.id) }) else { return false }
+        removeTabs(tabs.map(\.id))
+        return true
+    }
+
+    private func removeTabs(_ ids: [UUID]) {
+        let active = session.tab?.id
+        // Descending order preserves reopen positions. Only show the final
+        // selection, never a dormant shell that is itself about to close.
+        for id in ids.reversed() {
+            if let (group, tab) = session.tabLocation(id) { removeTab(group, tab) }
+        }
+        if active != session.tab?.id { showSelection() }
+        else { onUpdate?(.sidebar) }
     }
 
     private func removeTab(_ group: Int, _ index: Int) {
@@ -645,16 +695,11 @@ final class WorkspaceController {
         } else { wasPopup = false }
         tab.root.panes.forEach { release($0.id) }
         if session.profile(for: workspace).isPrivate {
-            if workspace.tabs.isEmpty {
-                removeWorkspace(at: group)
-                return
-            }
+            if workspace.tabs.isEmpty { removeWorkspace(at: group) }
         } else if !wasPopup {
             let item = ClosedTab(workspace: workspace.id, index: index, tab: tab)
             session.closedTabs = Array(((session.closedTabs ?? []) + [item]).suffix(20))
         }
-        if wasSelected { showSelection() }
-        else { onUpdate?(.sidebar) }
     }
 
     func reopen() {
@@ -672,16 +717,6 @@ final class WorkspaceController {
         titles[id] = nil
         tmuxTitles[id] = nil
         terminalAlerts[id] = nil
-    }
-
-    func confirmClose(_ ids: [UUID]? = nil) -> Bool {
-        guard (ids ?? Array(live.keys)).contains(where: { live[$0]?.needsConfirmation == true }) else { return true }
-        let alert = NSAlert()
-        alert.messageText = "Close running terminal sessions?"
-        alert.informativeText = "Closing these panes stops their shells. Processes in tmux can keep running after detaching."
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Close")
-        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func toggleSidebar() {
@@ -709,41 +744,25 @@ final class WorkspaceController {
         if session.moveWorkspace(id, relativeTo: anchor, after: after) { onUpdate?(.sidebar) }
     }
 
-    private static func confirmDeletion(_ group: Workspace) -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Delete workspace “\(group.name)”?"
-        var details = "This closes all tabs, including pinned tabs, and clears this workspace’s recently closed tabs."
-        if group.tabs.contains(where: { $0.root.panes.contains { !$0.content.isBrowser } }) {
-            details += " Terminal shells will stop. Processes in tmux can keep running after detaching."
-        }
-        if group.directory != nil { details += " Project files won’t be deleted." }
-        if group.profileID == BrowserProfile.ephemeral.id { details += " Private downloads will be cancelled." }
-        alert.informativeText = details
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Delete Workspace").hasDestructiveAction = true
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-
     func deleteWorkspace(_ id: UUID, confirm: @MainActor (Workspace) -> Bool = WorkspaceController.confirmDeletion) {
         // A modal alert runs a nested event loop. Don't close a new pane
         // that wasn't present when the user was asked to confirm.
         guard let group = session.workspaces.first(where: { $0.id == id }), confirm(group),
               let index = session.workspaces.firstIndex(where: { $0.id == id }),
               session.workspaces[index].paneIDs == group.paneIDs else { return }
+        let selected = session.selectedWorkspace == id
         removeWorkspace(at: index)
+        if selected { showSelection() }
+        else { onUpdate?(.sidebar) }
     }
 
     private func removeWorkspace(at index: Int) {
-        let selected = session.selectedWorkspace
         let removed = session.removeWorkspace(at: index)
         removed.paneIDs.forEach { release($0) }
         if session.profile(for: removed).isPrivate,
            !session.workspaces.contains(where: { session.profile(for: $0).isPrivate }) {
             contexts.removeValue(forKey: BrowserProfile.ephemeral.id)?.downloads.cancelAll()
         }
-        if removed.id == selected { showSelection() }
-        else { onUpdate?(.sidebar) }
     }
 
     func renameWorkspace(_ id: UUID, name: String) {

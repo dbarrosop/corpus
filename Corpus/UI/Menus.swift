@@ -65,6 +65,8 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(edit, "Find Previous", "g", #selector(findPrevious), [.command, .shift])
 
         let browser = submenu("Browser")
+        command(browser, "Explain in ChatGPT", "", #selector(explainInChatGPT))
+        browser.addItem(.separator())
         command(browser, "Add or Remove Bookmark…", "b", #selector(toggleBookmark))
         command(browser, "Bookmarks", "b", #selector(showBookmarks), [.command, .shift])
         command(browser, "History", "y", #selector(showHistory))
@@ -135,7 +137,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         case #selector(openProjectFolder): return !model.profile.isPrivate
         case #selector(revealWorkspace): return model.session.workspace.directory != nil
         case #selector(reopen): return model.canReopen
-        case #selector(copyPageURL): return model.browser?.currentURL?.isWebAddress == true
+        case #selector(copyPageURL), #selector(explainInChatGPT): return model.browser?.currentURL?.isWebAddress == true
         case #selector(copyAsCurl): return model.browser?.webView.url?.isWebAddress == true
         case #selector(openSelectionBeside), #selector(openLocalServer): return model.terminal != nil
         case #selector(toggleAdaptiveDarkMode):
@@ -199,6 +201,9 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         guard let url = model.browser?.currentURL, url.isWebAddress else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url.absoluteString, forType: .string)
+    }
+    @objc private func explainInChatGPT() {
+        if let id = model.session.tab?.focus { model.explainInChatGPT(id) }
     }
     @objc private func reload() { model.browser?.reload() }
     @objc private func toggleAdaptiveDarkMode() { model.browser?.toggleAdaptiveDarkMode() }

@@ -3,6 +3,7 @@ import SwiftUI
 struct Sidebar: View {
     let model: WorkspaceController
     @State private var dropState = SidebarDropState()
+    @State private var tabSelection = SidebarTabSelection()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,6 +70,11 @@ struct Sidebar: View {
         }
         .font(.system(size: 13))
         .environment(dropState)
+        .environment(tabSelection)
+        .onChange(of: model.session.tab?.id) { tabSelection.clear() }
+        .onChange(of: tabSelection.isEditing ? SidebarTabSelection.visibleIDs(in: model.session) : []) { _, visible in
+            tabSelection.retainVisible(visible)
+        }
     }
 
     private var rows: some View {
@@ -116,7 +122,7 @@ struct Sidebar: View {
                     .frame(width: 14, height: 24).contentShape(Rectangle())
             }
             .accessibilityLabel((group.expanded ? "Collapse " : "Expand ") + group.name)
-            Button { model.select(group.id) } label: {
+            Button { tabSelection.clear(); model.select(group.id) } label: {
                 HStack {
                     Text(group.name).fontWeight(active ? .bold : .semibold).lineLimit(1)
                     Spacer()
@@ -184,6 +190,7 @@ private struct TabRow: View {
     let group: Workspace
     let model: WorkspaceController
     @State private var hovering = false
+    @Environment(SidebarTabSelection.self) private var selection
 
     private var title: String {
         if let name = tab.name { return name }
@@ -193,6 +200,8 @@ private struct TabRow: View {
 
     var body: some View {
         let active = model.session.selectedWorkspace == group.id && group.selection == tab.id
+        let marked = selection.ids.contains(tab.id)
+        let contextIDs = selection.contextIDs(for: tab.id)
         let alert = tab.showsPanes ? nil : model.alert(in: tab)
         HStack(spacing: 5) {
             if tab.isSplit {
@@ -204,7 +213,9 @@ private struct TabRow: View {
                 .accessibilityLabel((tab.showsPanes ? "Collapse " : "Expand ") + title)
                 .help(tab.showsPanes ? "Hide Panes" : "Show Panes")
             }
-            Button { model.select(group.id, tab: tab.id) } label: {
+            Button {
+                selection.click(tab.id, in: group.id, modifiers: NSApp.currentEvent?.modifierFlags ?? [], model: model)
+            } label: {
                 HStack(spacing: 7) {
                     if let shortcut = model.tabShortcutSymbol(for: tab) {
                         Image(systemName: shortcut)
@@ -232,7 +243,7 @@ private struct TabRow: View {
             .accessibilityLabel(title)
             .accessibilityValue(tab.accessibilitySummary + (model.isSleeping(tab) ? ", hibernating" : "")
                                 + (alert.map { ", " + $0.label } ?? ""))
-            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityAddTraits((selection.isEditing ? marked : active) ? .isSelected : [])
             .accessibilityAction(named: tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
             if !tab.isPinned && (hovering || (active && !tab.showsPanes)) {
                 Button { model.closeTab(tab.id) } label: {
@@ -248,36 +259,77 @@ private struct TabRow: View {
         .padding(.leading, 9)
         .padding(.trailing, 5)
         .frame(height: 32)
-        .background { SidebarRowBackground(active: active && !tab.showsPanes, hovering: hovering) }
+        .background { SidebarRowBackground(active: active && !tab.showsPanes, hovering: hovering, marked: marked) }
         .padding(.vertical, 1)
         .onHover { hovering = $0 }
         .help(title)
         .draggable(LayoutItem.tab(tab.id))
         .modifier(SidebarDrop(model: model, target: .tab(workspace: group.id, id: tab.id)))
         .contextMenu {
-            Button(tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
-            if group.id == model.session.selectedWorkspace && group.selection != tab.id && !tab.isPinned {
-                Button("Join to Right of Active Pane") { model.joinTab(tab.id, direction: .right) }
-                Button("Join Below Active Pane") { model.joinTab(tab.id, direction: .below) }
+            if contextIDs.count > 1 {
+                multiTabMenu(contextIDs)
+            } else {
+                Button(tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
+                if group.id == model.session.selectedWorkspace && group.selection != tab.id && !tab.isPinned {
+                    Button("Join to Right of Active Pane") { model.joinTab(tab.id, direction: .right) }
+                    Button("Join Below Active Pane") { model.joinTab(tab.id, direction: .below) }
+                }
+                moveMenu(contextIDs)
+                Divider()
+                Button("Rename Tab…") {
+                    if let name = NamePrompt.ask("Rename Tab", value: tab.name ?? model.title(for: tab)) {
+                        model.renameTab(tab.id, name: name)
+                    }
+                }
+                Button("Split Right") { model.select(group.id, tab: tab.id); model.split(.right) }
+                Button("Split Below") { model.select(group.id, tab: tab.id); model.split(.below) }
+                ExplainInChatGPTButton(pane: tab.current, model: model)
+                Divider()
+                Button("Close Tab") { model.closeTab(tab.id) }
             }
-            let targets = model.session.profileWorkspaces.filter { $0.id != group.id }
+        }
+    }
+
+    @ViewBuilder
+    private func multiTabMenu(_ ids: Set<UUID>) -> some View {
+        let tabs = model.session.tabs(matching: ids)
+        let pages = model.chatGPTPages(in: tabs).count
+        Text("\(ids.count) Tabs Selected")
+        if tabs.contains(where: { !$0.isPinned }) {
+            Button("Pin Selected Tabs") { model.setPinned(true, for: ids); selection.clear() }
+        }
+        if tabs.contains(where: \.isPinned) {
+            Button("Unpin Selected Tabs") { model.setPinned(false, for: ids); selection.clear() }
+        }
+        moveMenu(ids)
+        if pages > 0 {
+            Divider()
+            Button(pages == 1 ? "Explain in ChatGPT (1 Page)" : "Explain in ChatGPT (\(pages) Pages)") {
+                if model.explainTabsInChatGPT(ids) { selection.clear() }
+            }
+        }
+        Divider()
+        Button("Close \(ids.count) Tabs", role: .destructive) {
+            if model.closeTabs(ids) { selection.clear() }
+        }
+    }
+
+    private func moveMenu(_ ids: Set<UUID>) -> some View {
+        let spansGroups = ids.count > 1 && !ids.isSubset(of: group.tabs.lazy.map(\.id))
+        let targets = model.session.profileWorkspaces.filter { spansGroups || $0.id != group.id }
+        return Menu("Move to Workspace") {
+            Button("New Workspace…") {
+                guard let name = NamePrompt.ask("New Workspace", value: "", accept: "Create and Move") else { return }
+                if model.moveTabs(ids, to: .newWorkspace(name)) { selection.clear() }
+            }
             if !targets.isEmpty {
-                Menu("Move to Workspace") {
-                    ForEach(targets) { target in
-                        Button(target.name) { model.moveTab(tab.id, to: target.id) }
+                Divider()
+                ForEach(targets) { target in
+                    Button(target.name) {
+                        if model.moveTabs(ids, to: .workspace(target.id)) { selection.clear() }
                     }
                 }
             }
-            Divider()
-            Button("Rename Tab…") {
-                if let name = NamePrompt.ask("Rename Tab", value: tab.name ?? model.title(for: tab)) {
-                    model.renameTab(tab.id, name: name)
-                }
-            }
-            Button("Split Right") { model.select(group.id, tab: tab.id); model.split(.right) }
-            Button("Split Below") { model.select(group.id, tab: tab.id); model.split(.below) }
-            Divider()
-            Button("Close Tab") { model.closeTab(tab.id) }
         }
     }
 }
@@ -316,12 +368,24 @@ private struct AlertMark: View {
     }
 }
 
+private struct ExplainInChatGPTButton: View {
+    let pane: Pane
+    let model: WorkspaceController
+
+    var body: some View {
+        if model.browserAddress(for: pane)?.isWebAddress == true {
+            Button("Explain in ChatGPT") { model.explainInChatGPT(pane.id) }
+        }
+    }
+}
+
 private struct SidebarPaneRow: View {
     let pane: Pane
     let tab: Tab
     let group: Workspace
     let last: Bool
     let model: WorkspaceController
+    @Environment(SidebarTabSelection.self) private var selection
     @State private var hovering = false
 
     var body: some View {
@@ -330,7 +394,7 @@ private struct SidebarPaneRow: View {
         let alert = model.alert(for: pane)
         let item = LayoutItem.pane(tab: tab.id, id: pane.id)
         HStack(spacing: 4) {
-            Button { model.selectPane(pane.id) } label: {
+            Button { selection.clear(); model.selectPane(pane.id) } label: {
                 HStack(spacing: 7) {
                     PaneIcon(content: pane.content, split: false, active: active)
                     Text(title).lineLimit(1)
@@ -363,6 +427,7 @@ private struct SidebarPaneRow: View {
         .draggable(item)
         .modifier(SidebarDrop(model: model, target: .pane(tab: tab.id, id: pane.id)))
         .contextMenu {
+            ExplainInChatGPTButton(pane: pane, model: model)
             Button("Move Pane to New Tab") { model.detachPane(pane.id) }
             if group.tabs.count > 1 {
                 Menu("Move Pane to Tab") {
@@ -409,11 +474,15 @@ enum NamePrompt {
 private struct SidebarRowBackground: View {
     let active: Bool
     let hovering: Bool
+    var marked = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        if active {
+        if marked {
+            shape.fill(Color.accentColor.opacity(hovering ? 0.30 : 0.22))
+                .overlay(shape.strokeBorder(Color.accentColor.opacity(active ? 0.85 : 0.4)))
+        } else if active {
             // White card in light mode; a clearly lifted tone in dark mode.
             shape.fill(scheme == .dark ? Color.white.opacity(0.14) : Color.white)
                 .overlay(shape.strokeBorder(Color.primary.opacity(scheme == .dark ? 0.1 : 0.06)))

@@ -117,6 +117,13 @@ struct Session: Codable, Equatable, Sendable {
         return nil
     }
 
+    /// Resolve a sidebar action in display order. A stale selection or a
+    /// profile switch must not silently operate on a subset of the tabs.
+    func tabs(matching ids: Set<UUID>) -> [Tab] {
+        let tabs = profileWorkspaces.flatMap { $0.tabs.filter { ids.contains($0.id) } }
+        return tabs.count == ids.count ? tabs : []
+    }
+
     mutating func togglePin(_ id: UUID) {
         guard let (group, index) = tabLocation(id) else { return }
         var workspace = workspaces[group]
@@ -144,7 +151,16 @@ struct Session: Codable, Equatable, Sendable {
         } else if let selection {
             workspaces[destination].selection = selection
         }
+        removeEmptyPrivateWorkspace(at: source)
         return true
+    }
+
+    // An empty private source would keep the temporary store alive after
+    // the last private tab closes. Only prune after resolving target indices.
+    mutating func removeEmptyPrivateWorkspace(at index: Int) {
+        if workspaces[index].tabs.isEmpty, workspaces[index].profileID == BrowserProfile.ephemeral.id {
+            _ = removeWorkspace(at: index)
+        }
     }
 
     func location(of paneID: UUID) -> (workspace: Int, tab: Int)? {

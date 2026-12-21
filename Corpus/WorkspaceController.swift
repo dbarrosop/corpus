@@ -72,6 +72,7 @@ final class WorkspaceController {
     private let extensionDefaults: UserDefaults?
     let library: BrowserLibrary
     @ObservationIgnored private var contexts: [UUID: BrowserContext] = [:]
+    @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var trimTask: Task<Void, Never>?
     @ObservationIgnored private var pressure: DispatchSourceMemoryPressure?
@@ -106,12 +107,31 @@ final class WorkspaceController {
             }
         }
         configureMemoryPolicy()
+        if AdaptiveDarkMode.isSupported {
+            settings.onAdaptiveDarkModeChange = { [weak self] in self?.updateAdaptiveDarkMode() }
+            // Covers both the appearance picker and automatic macOS appearance changes.
+            appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateAdaptiveDarkMode() }
+            }
+        }
         settings.onZoomChange = { [weak self] in
             guard let self else { return }
             for case let .browser(browser) in self.live.values {
                 browser.webView.pageZoom = Double(self.settings.pageZoom) / 100
             }
         }
+    }
+
+    private var adaptiveDarkModeDefault: Bool {
+        settings.adaptiveDarkMode && NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    private func updateAdaptiveDarkMode() {
+        let enabled = adaptiveDarkModeDefault
+        for case let .browser(browser) in live.values {
+            browser.adaptiveDarkMode.defaultEnabled = enabled
+        }
+        onUpdate?(.status)
     }
 
     var profile: BrowserProfile { session.profile(for: session.workspace) }
@@ -234,7 +254,8 @@ final class WorkspaceController {
         case let .browser(url):
             let context = context(for: profile)
             let state = sleeping.removeValue(forKey: id)
-            let browser = BrowserSession(url: state == nil ? url : nil, context: context, popup: popup)
+            let browser = BrowserSession(url: state == nil ? url : nil, context: context, popup: popup,
+                                         adaptiveDarkModeEnabled: adaptiveDarkModeDefault)
             browser.webView.pageZoom = Double(settings.pageZoom) / 100
             browser.onPopup = { [weak self] config in
                 guard let self, let opener = self.session.tab, opener.root.pane(id) != nil else { return nil }

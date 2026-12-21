@@ -43,6 +43,8 @@ final class SettingsTests: XCTestCase {
         settings.suggestHistory = false
         settings.blankOnLaunch = true
         settings.pageZoom = 125
+        XCTAssertFalse(settings.adaptiveDarkMode)
+        settings.adaptiveDarkMode = true
         XCTAssertFalse(settings.hibernateCollapsedWorkspaces)
         settings.hibernateCollapsedWorkspaces = true
         XCTAssertTrue(settings.hibernationEnabled)
@@ -59,6 +61,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(Address.resolve("C++ swift", engine: saved.searchEngine)?.absoluteString,
                        "https://www.google.com/search?q=C%2B%2B%20swift")
         XCTAssertFalse(saved.suggestHistory)
+        XCTAssertTrue(saved.adaptiveDarkMode)
         XCTAssertTrue(saved.blankOnLaunch)
         XCTAssertEqual(saved.backgroundLimit, 8)
         XCTAssertTrue(saved.hibernateCollapsedWorkspaces)
@@ -86,5 +89,160 @@ final class SettingsTests: XCTestCase {
         model.reorderTab(-1)
         XCTAssertEqual(model.session.workspace.tabs.first?.id, current)
         XCTAssertEqual(model.session.tab?.id, current)
+    }
+}
+
+extension SettingsTests {
+    @MainActor
+    func testAdaptiveDarkModeControlsAndSiteScope() async throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+        let menu = controller.makeMenu()
+        let item = menu.item(withTitle: "View")?.submenu?.item(withTitle: "Adaptive Dark Mode for This Site")
+        let button = window.toolbar?.items.first { $0.itemIdentifier.rawValue == "AdaptiveDarkMode" }
+        guard AdaptiveDarkMode.isSupported else {
+            XCTAssertNil(item)
+            XCTAssertNil(button)
+            return
+        }
+        let toggle = try XCTUnwrap(item)
+        let moon = try XCTUnwrap(button)
+        XCTAssertFalse(controller.validateMenuItem(toggle))
+        XCTAssertFalse(moon.isEnabled)
+
+        let browser = try XCTUnwrap(model.browser)
+        let view = browser.webView
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let page = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/first"))
+        browser.load(page)
+        try await waitForPage(view, url: page)
+        XCTAssertTrue(moon.isEnabled)
+        XCTAssertTrue(controller.validateMenuItem(toggle))
+        XCTAssertEqual(toggle.state, .off)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(moon.action), to: moon.target, from: moon))
+        XCTAssertTrue(browser.adaptiveDarkMode.isEnabled)
+        XCTAssertFalse(model.settings.adaptiveDarkMode)
+        XCTAssertTrue(controller.validateMenuItem(toggle))
+        XCTAssertEqual(toggle.state, .on)
+        XCTAssertTrue(moon.toolTip?.contains("Disable") == true)
+        XCTAssertTrue(moon.toolTip?.contains("127.0.0.1") == true)
+
+        let next = page.deletingLastPathComponent().appendingPathComponent("next")
+        browser.load(next)
+        try await waitForPage(view, url: next)
+        XCTAssertTrue(browser.adaptiveDarkMode.isEnabled)
+        browser.reload()
+        try await waitForPage(view, url: next)
+        XCTAssertTrue(browser.adaptiveDarkMode.isEnabled)
+
+        // Let AppKit derive the shifted characters. A synthetic lowercase
+        // "l" for both fields dispatches ⌘L (Open Location) instead of ⇧⌘L.
+        let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 37, keyDown: true))
+        event.flags = [.maskCommand, .maskShift]
+        let key = try XCTUnwrap(NSEvent(cgEvent: event))
+        XCTAssertTrue(menu.performKeyEquivalent(with: key))
+        XCTAssertFalse(browser.adaptiveDarkMode.isEnabled)
+        XCTAssertTrue(menu.performKeyEquivalent(with: key))
+        XCTAssertTrue(browser.adaptiveDarkMode.isEnabled)
+
+        // Related views must not share the opener's live preference.
+        _ = try await view.evaluateJavaScript("window.open('/popup'); void 0")
+        for _ in 0..<100 where model.browser === browser { try await Task.sleep(for: .milliseconds(20)) }
+        let popup = try XCTUnwrap(model.browser)
+        XCTAssertTrue(popup.isPopup)
+        try await waitForPage(popup.webView, url: page.deletingLastPathComponent().appendingPathComponent("popup"))
+        XCTAssertFalse(popup.adaptiveDarkMode.isEnabled)
+        XCTAssertFalse(popup.webView.configuration.preferences === view.configuration.preferences)
+        model.cycle(-1)
+        XCTAssertTrue(model.browser === browser)
+        XCTAssertTrue(moon.isEnabled)
+        XCTAssertTrue(browser.adaptiveDarkMode.isEnabled)
+        let other = try XCTUnwrap(URL(string: "http://localhost:\(port)/other"))
+        browser.load(other)
+        try await waitForPage(view, url: other)
+        XCTAssertFalse(browser.adaptiveDarkMode.isEnabled)
+        view.goBack()
+        try await waitForPage(view, url: next)
+        XCTAssertFalse(browser.adaptiveDarkMode.isEnabled)
+    }
+
+    @MainActor
+    private func waitForPage(_ view: WKWebView, url: URL) async throws {
+        for _ in 0..<150 {
+            if view.url == url, !view.isLoading, view.title == "Local page" { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Did not finish loading \(url)")
+    }
+
+    @MainActor
+    func testAdaptiveDarkModeRenderingAndAppearance() async throws {
+        guard AdaptiveDarkMode.isSupported else { throw XCTSkip("WebKit lacks Adaptive Dark Mode") }
+        let appearance = NSApp.appearance
+        defer { NSApp.appearance = appearance }
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { window.orderOut(nil); model.shutdown() }
+        let browser = try XCTUnwrap(model.browser)
+        let view = browser.webView
+        let page = try XCTUnwrap(URL(string: "https://fixture.invalid/page"))
+        view.loadHTMLString("""
+            <!doctype html><title>Local page</title>
+            <style>html,body{background:white;color:black}body{min-height:100vh}article{width:45%}</style>
+            <article><h1>Test page</h1><p>Dark text on a white page.</p><a href="#">Link</a></article>
+            """, baseURL: page)
+        try await waitForPage(view, url: page)
+        _ = try await view.evaluateJavaScript("window.alive = true")
+        try await expectBackground(view, dark: false)
+        model.settings.adaptiveDarkMode = true
+        try await expectBackground(view, dark: true)
+        browser.toggleAdaptiveDarkMode()
+        try await expectBackground(view, dark: false)
+        XCTAssertTrue(model.settings.adaptiveDarkMode)
+        browser.toggleAdaptiveDarkMode()
+        try await expectBackground(view, dark: true)
+
+        NSApp.appearance = NSAppearance(named: .aqua)
+        try await expectBackground(view, dark: false)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        try await expectBackground(view, dark: true)
+        let alive = try await view.evaluateJavaScript("window.alive")
+        XCTAssertEqual(alive as? Bool, true)
+
+        model.split(.right)
+        let sibling = try XCTUnwrap(model.browser)
+        XCTAssertTrue(sibling.adaptiveDarkMode.isEnabled)
+        model.settings.adaptiveDarkMode = false
+        XCTAssertFalse(sibling.adaptiveDarkMode.isEnabled)
+        XCTAssertFalse(browser.adaptiveDarkMode.isEnabled)
+        browser.toggleAdaptiveDarkMode()
+        XCTAssertFalse(sibling.adaptiveDarkMode.isEnabled)
+        try await expectBackground(view, dark: true)
+    }
+
+    // WebKit deliberately reports the author's CSS colors to JavaScript.
+    // Sample a blank part of the rendered page, allowing for asynchronous paint.
+    @MainActor
+    private func expectBackground(_ view: WKWebView, dark: Bool, line: UInt = #line) async throws {
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = 160
+        for _ in 0..<40 {
+            let image = try await view.takeSnapshot(configuration: config)
+            let data = try XCTUnwrap(image.tiffRepresentation)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+            let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 3 / 4, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            if color.alphaComponent > 0.9, dark ? color.redComponent < 0.4 : color.redComponent > 0.9 { return }
+            try await Task.sleep(for: .milliseconds(35))
+        }
+        XCTFail("Expected a \(dark ? "dark" : "light") page background", line: line)
     }
 }

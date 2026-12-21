@@ -37,6 +37,7 @@ New links from macOS open in the first workspace named **default** in the curren
 | --- | --- |
 | ⌘T / ⌥⌘T | New browser / terminal tab |
 | ⌘L | Focus location; from a terminal, open a browser tab |
+| ⇧⌘L | Toggle Adaptive Dark Mode for the current site in this pane (macOS 27.3+ with supported WebKit) |
 | ⌘K | Search tabs, workspaces and commands. If the page handles ⌘K, press it again within two seconds to send Escape to the page and open the Corpus palette. |
 | ⌘, | Settings (General, Performance, Profiles and Extensions) |
 | ⌘O | Open project folder |
@@ -67,6 +68,10 @@ The address bar suggests up to six recently visited URLs from the current profil
 ## Settings, performance and accessibility
 
 **Corpus → Settings…** (⌘,) opens native settings. General saves appearance, blank-tab startup, terminal completion notices, search provider (DuckDuckGo, Google or Bing), history suggestions and page zoom in macOS user defaults. Zoom applies to live and newly opened pages. Disabling suggestions does not clear history. Profiles uses the same profile-specific permissions, site data and blocking rules as the Browser Library.
+
+**General → Browsing → Adaptive Dark Mode** is off by default. Turn it on to let WebKit darken light websites when Corpus uses a dark appearance. Sites that declare their own dark mode keep their colors. This uses a private WebKit preference, not injected CSS or JavaScript. Corpus shows the controls only on macOS 27.3 or later when WebKit supports the preference.
+
+Click the **moon** in the toolbar or choose **View → Adaptive Dark Mode for This Site** (⇧⌘L) to switch it on or off instantly, regardless of the global setting. A filled moon means adaptation is enabled, not necessarily that WebKit changed the page. The override applies only to this pane and survives reloads and navigation on the same hostname. It is not saved and ends when you change hosts, close the pane or hibernate the tab.
 
 **Performance → Keep live in background** defaults to **All tabs**. WebKit throttles inactive views. Choose 3, 8, 16 or 32 to let older single-pane browser tabs hibernate. Corpus checks the least recently shown pages outside the retained set after tab changes. With a limit enabled, memory-pressure events and **Hibernate Eligible Tabs Now** can also reclaim more recent inactive pages. This is a soft target, not a cap on total memory or processes.
 

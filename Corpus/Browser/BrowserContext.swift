@@ -73,7 +73,15 @@ final class BrowserContext {
         if let installed { content.add(installed) }
         config.userContentController = content
         // Preserve WebKit's related view, data store and opener for a popup.
-        if popup != nil { return config }
+        if popup != nil {
+            // The supplied configuration can share preferences with its opener.
+            // Isolate live appearance changes without replacing the related view.
+            if AdaptiveDarkMode.isSupported, let source = config.preferences as? NSCopying,
+               let copy = source.copy(with: nil) as? WKPreferences {
+                config.preferences = copy
+            }
+            return config
+        }
         config.websiteDataStore = store
         extensions?.configure(config)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false

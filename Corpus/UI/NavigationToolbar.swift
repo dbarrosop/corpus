@@ -16,6 +16,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     private let workspace = NSToolbarItem(itemIdentifier: .init("Workspace"))
     private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     private let split = NSMenuToolbarItem(itemIdentifier: .init("Split"))
+    private let darkMode = NSToolbarItem(itemIdentifier: .init("AdaptiveDarkMode"))
     private let bookmark = NSToolbarItem(itemIdentifier: .init("Bookmark"))
     private let library = NSToolbarItem(itemIdentifier: .init("Library"))
     private let downloads = NSToolbarItem(itemIdentifier: .init("Downloads"))
@@ -24,7 +25,8 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     private weak var actionHost: (any BrowserExtensions)?
     private var actions: [(id: String, item: NSToolbarItem)] = []
     private var items: [NSToolbarItem] {
-        [sidebar, workspace, back, forward, address] + actions.map(\.item) + [bookmark, library, downloads, split]
+        let browsing = AdaptiveDarkMode.isSupported ? [darkMode, bookmark] : [bookmark]
+        return [sidebar, workspace, back, forward, address] + actions.map(\.item) + browsing + [library, downloads, split]
     }
 
     init(model: WorkspaceController) {
@@ -46,6 +48,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         configure(back, "chevron.left", "Back", #selector(goBack))
         configure(forward, "chevron.right", "Forward", #selector(goForward))
         configure(split, "rectangle.split.2x1", "Split Pane", nil)
+        configure(darkMode, "moon", "Adaptive Dark Mode for This Site", #selector(toggleAdaptiveDarkMode))
         configure(bookmark, "star", "Bookmark Page", #selector(saveBookmark))
         configure(library, "books.vertical", "Browser Library", #selector(showLibrary))
         configure(downloads, "arrow.down.circle", "Downloads", #selector(showDownloads))
@@ -230,6 +233,15 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         }
         let loading = session?.webView.isLoading == true
         let url = session?.webView.url
+        if AdaptiveDarkMode.isSupported {
+            let mode = session?.adaptiveDarkMode
+            let active = mode?.canToggle == true && mode?.isEnabled == true
+            let action = active ? "Disable" : "Enable"
+            let label = "\(action) Adaptive Dark Mode for \(mode?.host ?? "This Site")"
+            darkMode.isEnabled = mode?.canToggle == true
+            darkMode.image = Self.symbol(active ? "moon.fill" : "moon", label)
+            darkMode.toolTip = "\(label) (⇧⌘L)"
+        }
         let saved = url.flatMap { model.library.bookmark($0, in: model.profile) } != nil
         bookmark.isEnabled = !model.profile.isPrivate && url?.isWebAddress == true
         bookmark.toolTip = saved ? "Remove Bookmark" : "Bookmark Page"
@@ -263,6 +275,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         tabs.focusAddress()
     }
 
+    @objc private func toggleAdaptiveDarkMode() { model.browser?.toggleAdaptiveDarkMode() }
     @objc private func saveBookmark() { onBookmark?() }
     @objc private func showLibrary() { openLibrary?(.bookmarks) }
     @objc private func showDownloads() { openLibrary?(.downloads) }

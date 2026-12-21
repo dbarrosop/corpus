@@ -4,6 +4,7 @@ import WebKit
 @MainActor
 final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
+    let adaptiveDarkMode: AdaptiveDarkMode
     let context: BrowserContext
     let appLinks = AppLinks()
     weak var network: NetworkRecorder?
@@ -35,10 +36,13 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         return webView.url?.host ?? requestedURL?.host ?? "New Tab"
     }
 
-    init(url: URL?, context: BrowserContext = BrowserContext(.standard), popup: WKWebViewConfiguration? = nil) {
+    init(url: URL?, context: BrowserContext = BrowserContext(.standard), popup: WKWebViewConfiguration? = nil,
+         adaptiveDarkModeEnabled: Bool = false) {
         self.context = context
         isPopup = popup != nil
-        webView = WKWebView(frame: .zero, configuration: context.configuration(popup: popup))
+        let config = context.configuration(popup: popup)
+        adaptiveDarkMode = AdaptiveDarkMode(configuration: config, defaultEnabled: adaptiveDarkModeEnabled)
+        webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.isInspectable = false
         webView.navigationDelegate = self
@@ -96,6 +100,11 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         requestedURL = url
         message.isHidden = true
         webView.load(URLRequest(url: url))
+        onChange?()
+    }
+
+    func toggleAdaptiveDarkMode() {
+        adaptiveDarkMode.toggle()
         onChange?()
     }
 
@@ -223,6 +232,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         receivedInput = false
         appLinks.reset()
         network?.committed()
+        adaptiveDarkMode.didCommit(webView.url)
         requestedURL = webView.url
         onChange?()
     }

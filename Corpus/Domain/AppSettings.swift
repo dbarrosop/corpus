@@ -34,9 +34,16 @@ final class AppSettings {
     var hibernationEnabled: Bool { backgroundLimit > 0 || hibernateCollapsedWorkspaces }
     @ObservationIgnored var onAppearanceChange: (() -> Void)?
     @ObservationIgnored var onZoomChange: (() -> Void)?
+    @ObservationIgnored var onAdaptiveDarkModeChange: (() -> Void)?
 
     var appearance: Appearance {
         didSet { defaults?.set(appearance.rawValue, forKey: "appearance"); onAppearanceChange?() }
+    }
+    var adaptiveDarkMode: Bool {
+        didSet {
+            defaults?.set(adaptiveDarkMode, forKey: "adaptiveDarkMode")
+            onAdaptiveDarkModeChange?()
+        }
     }
     var searchEngine: SearchEngine {
         didSet { defaults?.set(searchEngine.rawValue, forKey: "searchEngine") }
@@ -71,6 +78,7 @@ final class AppSettings {
         backgroundLimit = Self.limits.contains(limit) ? limit : 0
         hibernateCollapsedWorkspaces = defaults?.bool(forKey: "hibernateCollapsedWorkspaces") ?? false
         appearance = Appearance(rawValue: defaults?.string(forKey: "appearance") ?? "") ?? .system
+        adaptiveDarkMode = defaults?.bool(forKey: "adaptiveDarkMode") ?? false
         searchEngine = SearchEngine(rawValue: defaults?.string(forKey: "searchEngine") ?? "") ?? .duckDuckGo
         suggestHistory = defaults?.object(forKey: "suggestHistory") as? Bool ?? true
         blankOnLaunch = defaults?.bool(forKey: "blankOnLaunch") ?? false

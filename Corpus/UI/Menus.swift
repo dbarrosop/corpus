@@ -91,6 +91,9 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(view, "Command Palette…", "k", #selector(showPalette))
         command(view, "Open Location", "l", #selector(location))
         command(view, "Reload", "r", #selector(reload))
+        if AdaptiveDarkMode.isSupported {
+            command(view, "Adaptive Dark Mode for This Site", "l", #selector(toggleAdaptiveDarkMode), [.command, .shift])
+        }
         command(view, "Toggle Sidebar", "s", #selector(sidebar), [.command, .shift])
         view.addItem(.separator())
         command(view, "Split Right", "d", #selector(splitRight))
@@ -133,6 +136,10 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         case #selector(reopen): return model.canReopen
         case #selector(copyAsCurl): return model.browser?.webView.url?.isWebAddress == true
         case #selector(openSelectionBeside), #selector(openLocalServer): return model.terminal != nil
+        case #selector(toggleAdaptiveDarkMode):
+            let mode = model.browser?.adaptiveDarkMode
+            item.state = mode?.canToggle == true && mode?.isEnabled == true ? .on : .off
+            return mode?.canToggle == true
         case #selector(toggleInspection):
             item.state = model.browser?.webView.isInspectable == true ? .on : .off
             return model.browser != nil
@@ -187,6 +194,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
     }
     @objc private func location() { focusAddress() }
     @objc private func reload() { model.browser?.reload() }
+    @objc private func toggleAdaptiveDarkMode() { model.browser?.toggleAdaptiveDarkMode() }
     @objc private func sidebar() { model.toggleSidebar() }
     @objc private func splitRight() { model.split(.right) }
     @objc private func splitBelow() { model.split(.below) }

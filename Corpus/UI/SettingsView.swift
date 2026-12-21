@@ -46,6 +46,11 @@ struct SettingsView: View {
                             ForEach(SearchEngine.allCases, id: \.self) { Text($0.rawValue) }
                         }
                         Toggle("Suggest addresses from history", isOn: $settings.suggestHistory)
+                        if AdaptiveDarkMode.isSupported {
+                            Toggle("Adaptive Dark Mode", isOn: $settings.adaptiveDarkMode)
+                            Text("Darken light websites when Corpus is dark. Use the moon button or ⇧⌘L to toggle it for the current site.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Picker("Page zoom", selection: $settings.pageZoom) {
                             ForEach(AppSettings.zoomValues, id: \.self) { Text("\($0)%") }
                         }

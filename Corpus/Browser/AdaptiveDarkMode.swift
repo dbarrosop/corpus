@@ -1,10 +1,12 @@
 import WebKit
 
-// WebKit's MiniBrowser uses this private WKPreferences switch. Keep all SPI
-// here and use optional Objective-C dispatch, without linking private symbols.
+// Keep the private WebKit preferences here and use optional Objective-C
+// dispatch, without linking private symbols.
 @objc private protocol AdaptiveDarkModePreferences {
     @objc(_setAXCustomColorModeEnabled:) func setAdaptiveDarkMode(_ enabled: Bool)
     @objc(_axCustomColorModeEnabled) func adaptiveDarkModeEnabled() -> Bool
+    @objc(_setDetectsPredominantPageAppearance:) func setPageAppearanceDetection(_ enabled: Bool)
+    @objc(_detectsPredominantPageAppearance) func pageAppearanceDetectionEnabled() -> Bool
 }
 
 @MainActor
@@ -13,8 +15,9 @@ final class AdaptiveDarkMode {
         guard #available(macOS 27.3, *) else { return false }
         // Some WebKit builds have the selectors but stub out the feature.
         let probe = WKPreferences() as AnyObject
+        probe.setPageAppearanceDetection?(true)
         probe.setAdaptiveDarkMode?(true)
-        return probe.adaptiveDarkModeEnabled?() == true
+        return probe.pageAppearanceDetectionEnabled?() == true && probe.adaptiveDarkModeEnabled?() == true
     }()
 
     private let preferences: WKPreferences
@@ -52,6 +55,12 @@ final class AdaptiveDarkMode {
     private func apply() {
         guard Self.isSupported else { return }
         let target = preferences as AnyObject
+        // Without detection WebKit can recolor individual elements even on
+        // already-dark pages that don't explicitly declare a color scheme.
+        // Toggling both also makes WebKit reassess the page on re-enable.
+        if target.pageAppearanceDetectionEnabled?() != isEnabled {
+            target.setPageAppearanceDetection?(isEnabled)
+        }
         if target.adaptiveDarkModeEnabled?() != isEnabled {
             target.setAdaptiveDarkMode?(isEnabled)
         }

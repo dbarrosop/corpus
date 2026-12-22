@@ -379,20 +379,63 @@ extension SettingsTests {
         try await expectBackground(view, dark: true)
     }
 
-    // WebKit deliberately reports the author's CSS colors to JavaScript.
-    // Sample a blank part of the rendered page, allowing for asynchronous paint.
+    @MainActor
+    func testAdaptiveDarkModePreservesDarkDiffWithoutColorSchemeDeclaration() async throws {
+        guard AdaptiveDarkMode.isSupported else { throw XCTSkip("WebKit lacks Adaptive Dark Mode") }
+        let browser = BrowserSession(url: nil, adaptiveDarkModeEnabled: true)
+        let view = browser.webView
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 410),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = view
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); browser.close() }
+
+        // Draw a solid currentColor marker in the addition gutter so we can
+        // sample the rendered color without depending on font antialiasing.
+        let page = try XCTUnwrap(URL(string: "https://fixture.invalid/diff"))
+        view.loadHTMLString("""
+            <!doctype html><title>Local page</title>
+            <style>
+            html,body { background:#0d1117; color:#e6edf3; margin:0; min-height:100vh }
+            .added { background:#20462e; width:50vw; height:20vh; font:30px/10vh monospace }
+            .marker { background:currentColor; height:10vh; width:50% }
+            </style>
+            <div class="added">27<div class="marker"></div></div>
+            <article><h1>Files changed</h1><p>Added one line.</p></article>
+            """, baseURL: page)
+        try await waitForPage(view, url: page)
+        XCTAssertTrue(browser.adaptiveDarkMode.isEnabled)
+        try await expectRendering(view, "Expected a light marker on the dark green addition gutter") { bitmap in
+            let row = bitmap.pixelsHigh * 3 / 20
+            let marker = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 8, y: row)?.usingColorSpace(.sRGB))
+            let gutter = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 3, y: row)?.usingColorSpace(.sRGB))
+            return gutter.greenComponent > gutter.redComponent && marker.redComponent > 0.8
+        }
+    }
+
     @MainActor
     private func expectBackground(_ view: WKWebView, dark: Bool, line: UInt = #line) async throws {
+        try await expectRendering(view, "Expected a \(dark ? "dark" : "light") page background", line: line) { bitmap in
+            let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 3 / 4, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            return color.alphaComponent > 0.9 && (dark ? color.redComponent < 0.4 : color.redComponent > 0.9)
+        }
+    }
+
+    // WebKit reports the author's CSS colors to JavaScript. Check the actual
+    // rendered pixels instead, allowing for asynchronous paint.
+    @MainActor
+    private func expectRendering(_ view: WKWebView, _ message: String, line: UInt = #line,
+                                 matches: (NSBitmapImageRep) throws -> Bool) async throws {
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = 160
         for _ in 0..<40 {
             let image = try await view.takeSnapshot(configuration: config)
             let data = try XCTUnwrap(image.tiffRepresentation)
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
-            let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 3 / 4, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-            if color.alphaComponent > 0.9, dark ? color.redComponent < 0.4 : color.redComponent > 0.9 { return }
+            if try matches(bitmap) { return }
             try await Task.sleep(for: .milliseconds(35))
         }
-        XCTFail("Expected a \(dark ? "dark" : "light") page background", line: line)
+        XCTFail(message, line: line)
     }
 }

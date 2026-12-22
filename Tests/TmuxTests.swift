@@ -10,9 +10,15 @@ final class TmuxTests: XCTestCase {
             /dev/ttys014 not-a-target 123 456
             /dev/ttys015 $7 0 456
             /dev/ttys016 $7 123 456 extra
+            /dev/ttys017 $8 123 456 0:456 @9
+            /dev/ttys018 $9 123 456 0:456 @bad
+            /dev/ttys019 $10 123 456 bogus:456 @3
             """)
         let first = TmuxSession(id: 0, serverPID: 123, created: 456)
-        XCTAssertEqual(sessions, ["/dev/ttys012": first, "/dev/ttys013": TmuxSession(id: 5, serverPID: 123, created: 789)])
+        let peer = TmuxSession(id: 0, serverPID: 123, created: 456, windowID: 9)
+        XCTAssertEqual(sessions, ["/dev/ttys012": first, "/dev/ttys013": TmuxSession(id: 5, serverPID: 123, created: 789),
+                                  "/dev/ttys017": peer])
+        XCTAssertEqual(try JSONDecoder().decode(TmuxSession.self, from: Data(#"{"id":0,"serverPID":123,"created":456}"#.utf8)), first)
 
         var state = Session()
         let browser = try XCTUnwrap(state.tab?.focus)
@@ -73,6 +79,21 @@ final class TmuxTests: XCTestCase {
             XCTAssertEqual(process.terminationStatus, 0)
             return String(decoding: try output.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self)
         }
+
+        func assertIndependentClients(_ count: Int, previous: [String: String] = [:],
+                                      file: StaticString = #filePath, line: UInt = #line) throws {
+            // Only the source we manually switched should have a last session.
+            // A clone remembering its parent can rejoin it with switch-client -l.
+            let format = "#{client_tty} #{session_attached}:#{client_last_session}"
+            let rows = try run("list-clients", "-F", format).split(separator: "\n")
+            XCTAssertEqual(rows.count, count, file: file, line: line)
+            for row in rows {
+                let fields = row.split(separator: " ")
+                let tty = try XCTUnwrap(fields.first)
+                XCTAssertEqual(fields.last.map(String.init), "1:" + (previous[String(tty)] ?? ""), file: file, line: line)
+            }
+        }
+
         func start(_ name: String) throws -> TmuxSession {
             let output = try run("new-session", "-dP", "-F", "/dev/test #{session_id} #{pid} #{session_created}",
                                  "-s", name, "/bin/cat")
@@ -264,14 +285,53 @@ final class TmuxTests: XCTestCase {
         await model.duplicateTabs([tab.id])
         let copy = try XCTUnwrap(model.terminal)
         XCTAssertFalse(copy === source)
-        let other = try await client(copy, in: current)
+        let grouped = try server.run("display-message", "-p", "#{>=:#{version},3.2}") == "1\n"
+        var binding = current
+        if grouped {
+            let window = try server.run("display-message", "-pt", target, "#{window_id}").trimmingCharacters(in: .newlines)
+            binding.windowID = try XCTUnwrap(UInt32(window.dropFirst()))
+        }
+        let other = try await client(copy, in: binding)
         XCTAssertNotEqual(tty, other)
         let clients = try server.run("list-clients", "-F", "#{client_tty} #{pane_id}")
         XCTAssertEqual(Set(clients.components(separatedBy: .newlines).filter { !$0.isEmpty }),
                        ["\(tty) \(pane)", "\(other) \(pane)"])
         XCTAssertNil(model.prepareCheckpoint()(model.session).tmuxSessions)
-        try server.run("detach-client", "-t", other)
-        XCTAssertEqual(server.tmux.clients(), [tty: current])
+        if grouped {
+            try server.assertIndependentClients(2, previous: [tty: "previous"])
+            try server.run("select-window", "-t", target + ":0")
+            // Duplicating the copy follows its window rather than its parent.
+            let copyID = try XCTUnwrap(model.session.tab?.id)
+            await model.duplicateTabs([copyID])
+            let third = try await client(XCTUnwrap(model.terminal), in: binding)
+            try server.assertIndependentClients(3, previous: [tty: "previous"])
+            let rows = try server.run("list-clients", "-F", "#{client_tty} #{pane_id}")
+            XCTAssertTrue(rows.contains("\(third) \(pane)\n"))
+            XCTAssertTrue(rows.contains("\(other) \(pane)\n"))
+            XCTAssertFalse(rows.contains("\(tty) \(pane)\n"))
+            model.settings.restoreTmux = true
+            let checkpoint = model.prepareCheckpoint()(model.session)
+            let saved = try XCTUnwrap(checkpoint.tmuxSessions?[XCTUnwrap(model.session.tab?.focus).uuidString])
+            XCTAssertEqual(saved, binding)
+            try server.run("detach-client", "-t", third)
+            try server.run("detach-client", "-t", other)
+            try server.run("detach-client", "-t", tty)
+            XCTAssertEqual(try server.run("list-sessions", "-F", "#{session_id}").split(separator: "\n").count, 2)
+
+            // Open the copy before the parent. Its temporary session is gone.
+            let restored = TerminalView(directory: "/tmp", reattach: saved, tmux: server.tmux)
+            defer { restored.close() }
+            let reopened = try await client(restored, in: binding)
+            XCTAssertEqual(try server.run("display-message", "-pt", target, "#{window_index}"), "0\n")
+            XCTAssertEqual(server.tmux.clients(), [reopened: binding])
+            try server.run("kill-session", "-t", target)
+            let survivor = try XCTUnwrap(server.tmux.clients()[reopened])
+            XCTAssertNotEqual(survivor.id, current.id)
+            XCTAssertNil(survivor.windowID, "A surviving client must not keep pointing at a deleted session")
+        } else {
+            try server.run("detach-client", "-t", other)
+            XCTAssertEqual(server.tmux.clients(), [tty: current])
+        }
     }
 
     @MainActor
@@ -322,6 +382,7 @@ final class TmuxTests: XCTestCase {
         let second = try connect()
         defer { second.close() }
         let peer = try await binding(second, excluding: original)
+        try server.assertIndependentClients(2)
         let base = "$\(original.id)"
         let group = "$\(peer.id)"
         XCTAssertEqual(try server.run("list-windows", "-t", base, "-F", "#{window_id}"),
@@ -345,6 +406,7 @@ final class TmuxTests: XCTestCase {
         let clone = try await binding(duplicate, excluding: peer)
         XCTAssertNotEqual(clone, original)
         XCTAssertNotEqual(clone, other)
+        try server.assertIndependentClients(3)
         let copy = "$\(clone.id)"
         func selected(_ session: String) throws -> String {
             try server.run("display-message", "-p", "-t", session, "#{window_id} #{pane_id}")
@@ -369,6 +431,20 @@ final class TmuxTests: XCTestCase {
         XCTAssertNotEqual(linked, other)
         XCTAssertEqual(try server.run("list-windows", "-t", "$\(linked.id)", "-F", "#{window_id}"),
                        try server.run("list-windows", "-t", base, "-F", "#{window_id}"))
+
+        // Reconnecting multiple copies to the same named destination must
+        // neither move an existing client nor leave the parent in its history.
+        try server.run("select-window", "-t", "$\(linked.id):1")
+        let retry = try connect("project")
+        defer { retry.close() }
+        let reconnected = try await binding(retry, excluding: original)
+        try server.assertIndependentClients(3)
+        XCTAssertEqual(try selected("$\(linked.id)"), selection)
+        XCTAssertEqual(try selected("$\(reconnected.id)"), try selected(base))
+        let idle = try connect()
+        defer { idle.close() }
+        let chosen = try await binding(idle)
+        XCTAssertEqual(chosen, other, "An unspecified attach must still prefer a detached session")
     }
 
     @MainActor

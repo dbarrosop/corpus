@@ -22,28 +22,30 @@ struct RemoteTmuxClient: Equatable, Sendable {
         // Report our own PTY once, before tmux takes over terminal titles.
         // No remote config, hooks, temporary files or title polling needed.
         var remote = announcement
+        let target: String?
+        let busy: String
         if let client {
-            // Look up the live client, not the login's initial session. A
-            // missing client must not silently attach to an unrelated project.
             let matches = "#{==:#{client_tty},\(client.tty)}"
             remote += ##"source_id=$(tmux list-clients -f "\##(matches)" -F "#{session_id}")"##
-            remote += #" && test -n "$source_id" && tmux attach-session -t "$source_id""#
+            remote += #" && test -n "$source_id" && "#
+            target = "$source_id"
+            busy = "#{&&:#{==:#{session_id},$source_id},#{session_attached}}"
+        } else if let session, !session.isEmpty {
+            // if-shell can default to another session if this one is gone.
+            // Only group an exact match; attach-session fails on missing names.
+            target = "=\(session)"
+            busy = "#{&&:#{==:#{session_name},\(session)},#{session_attached}}"
         } else {
-            remote += "tmux attach-session"
-            if let session, !session.isEmpty {
-                // SSHDestination validated this exact name. Quote it for zsh.
-                remote += #" -t "=\#(session)""#
-            }
+            // attach-session prefers an idle session. Leave that decision to
+            // tmux unless every session is busy, even during a reconnect.
+            target = nil
+            busy = "#{==:#{S:#{?session_attached,,x}},}"
         }
-        // run-shell -C expands the *source* selection before new-session
-        // changes the target. A grouped session otherwise opens its first
-        // window. Linked windows already share their active pane; don't
-        // select a pane explicitly and risk changing the original client.
-        let shared = "#{&&:#{session_many_attached},#{>=:#{version},3.2}}"
-        let cleanup = "#{?#{>=:#{version},3.4},keep-last,on}"
-        let group = "new-session -t #{session_id} ; set-option destroy-unattached \(cleanup)"
-            + " ; select-window -t :#{window_index}"
-        remote += #" \; if-shell -F "\#(shared)" "run-shell -C \"\#(group)\"""#
-        return remote
+        let arguments = TmuxAttachment.arguments(target: target, busy: busy)
+        // The entire remote payload is single-quoted on the Mac. Quote each
+        // argument for the remote shell, leaving only $source_id to expand.
+        return remote + "tmux " + arguments.map {
+            "\"" + $0.replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }.joined(separator: " ")
     }
 }

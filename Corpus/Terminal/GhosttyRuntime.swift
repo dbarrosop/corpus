@@ -80,7 +80,7 @@ final class GhosttyRuntime {
             case GHOSTTY_ACTION_SET_TITLE, GHOSTTY_ACTION_SET_TAB_TITLE:
                 guard let raw = action.action.set_title.title else { return false }
                 let title = String(cString: raw)
-                DispatchQueue.main.async { [weak terminal] in terminal?.onTitle?(title) }
+                DispatchQueue.main.async { [weak terminal] in terminal?.receiveTitle(title) }
             case GHOSTTY_ACTION_PWD:
                 guard let raw = action.action.pwd.pwd else { return false }
                 let path = String(cString: raw)

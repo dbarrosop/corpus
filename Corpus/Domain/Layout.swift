@@ -123,6 +123,27 @@ struct Tab: Identifiable, Codable, Equatable, Sendable {
 
     var current: Pane { root.pane(focus) ?? root.panes[0] }
 
+    /// A copy owns every divider and pane. Preserve the layout, not the
+    /// original's pin, manual name, page titles or runtime identities.
+    func duplicate(makePane: (Pane) -> Pane) -> Tab {
+        var newFocus: UUID?
+        func copy(_ node: LayoutNode) -> LayoutNode {
+            switch node {
+            case .leaf(let pane):
+                let fresh = makePane(pane)
+                if pane.id == focus { newFocus = fresh.id }
+                return .leaf(fresh)
+            case let .split(_, direction, fraction, first, second):
+                return .split(id: UUID(), direction: direction, fraction: fraction,
+                              first: copy(first), second: copy(second))
+            }
+        }
+        let layout = copy(root)
+        var tab = Tab(root: layout, focus: newFocus ?? layout.panes[0].id)
+        tab.panesCollapsed = panesCollapsed
+        return tab
+    }
+
     mutating func split(_ direction: SplitDirection, adding content: PaneContent) {
         let newPane = Pane(content)
         attach(.leaf(newPane), direction: direction, selecting: newPane.id)

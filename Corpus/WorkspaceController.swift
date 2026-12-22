@@ -82,7 +82,7 @@ final class WorkspaceController {
     var sleepingCount: Int { sleeping.count }
     func isSleeping(_ tab: Tab) -> Bool { sleeping[tab.focus] != nil }
     @ObservationIgnored private let store: SessionStore?
-    private let tmux: Tmux?
+    let tmux: Tmux?
     @ObservationIgnored var onUpdate: ((Update) -> Void)?
     @ObservationIgnored var onDownload: (() -> Void)?
     @ObservationIgnored var onTerminalOpened: (() -> Void)?
@@ -243,7 +243,8 @@ final class WorkspaceController {
         scheduleHibernation()
     }
 
-    private func makeLive(_ pane: Pane, popup: WKWebViewConfiguration? = nil) -> LivePane {
+    private func makeLive(_ pane: Pane, popup: WKWebViewConfiguration? = nil,
+                          startup: TerminalStartup? = nil) -> LivePane {
         let id = pane.id
         let open: (URL) -> Void = { [weak self] url in
             guard let self, self.session.tab?.root.pane(id) != nil else { return }
@@ -302,10 +303,8 @@ final class WorkspaceController {
             if let state { browser.webView.interactionState = state }
             return .browser(browser)
         case let .terminal(directory):
-            let saved = settings.restoreTmux && !profile.isPrivate ? session.tmuxSessions?[id.uuidString] : nil
-            let ssh = profile.isPrivate || saved != nil ? nil : session.sshDestinations?[id.uuidString]
-            let terminal = TerminalView(directory: directory, reattach: saved, tmux: tmux,
-                                        ssh: settings.sshRestore.startup(for: ssh))
+            let start = startup ?? restoredTerminal(id)
+            let terminal = TerminalView(directory: directory, reattach: start.reattach, tmux: tmux, ssh: start.ssh)
             terminal.onOpen = open
             bind(terminal, to: id, directory: directory)
             return .terminal(terminal)
@@ -509,6 +508,39 @@ final class WorkspaceController {
         showSelection()
         // Restoring or revisiting a terminal goes through showSelection alone.
         if case .terminal = content, !profile.isPrivate { onTerminalOpened?() }
+    }
+
+    func duplicateTabs(_ ids: Set<UUID>, only paneID: UUID? = nil) async {
+        let sources = session.tabs(matching: ids)
+        guard let first = sources.first else { return }
+        let active = session.tab?.id
+        var terminalSources: [UUID: UUID] = [:]
+        func copyPane(_ pane: Pane) -> Pane {
+            if pane.content.isBrowser {
+                let url = browserAddress(for: pane)
+                return Pane(.browser(url?.isWebAddress == true ? url : nil))
+            }
+            let copy = Pane(pane.content)
+            terminalSources[copy.id] = pane.id
+            return copy
+        }
+        let copies: [Tab]
+        if let paneID {
+            guard sources.count == 1, let pane = first.root.pane(paneID) else { return }
+            let copy = copyPane(pane)
+            copies = [Tab(root: .leaf(copy), focus: copy.id)]
+        } else {
+            copies = sources.map { $0.duplicate(makePane: copyPane) }
+        }
+        guard let starts = await duplicateTerminals(Set(terminalSources.values)), !Task.isCancelled,
+              session.tab?.id == active, session.insertDuplicates(copies, of: sources) else { return }
+        // Only the copies get new views; even a dormant original stays asleep.
+        for pane in copies.flatMap({ $0.root.panes }) {
+            let startup = terminalSources[pane.id].flatMap { starts[$0] }
+            live[pane.id] = makeLive(pane, startup: startup)
+        }
+        showSelection()
+        if terminal != nil, !profile.isPrivate { onTerminalOpened?() }
     }
 
     func openBrowserSplits(_ urls: [UUID: URL]) {
@@ -796,15 +828,6 @@ final class WorkspaceController {
         store?.schedule(session, prepare: prepareCheckpoint()) { [weak self] error in self?.onSaveError?(error) }
     }
 
-    private var regularTerminals: [UUID: TerminalView] {
-        let excluded = Set(session.workspaces.filter { $0.profileID == BrowserProfile.ephemeral.id }.flatMap(\.paneIDs))
-        var terminals: [UUID: TerminalView] = [:]
-        for (id, pane) in live where !excluded.contains(id) {
-            if case .terminal(let terminal) = pane { terminals[id] = terminal }
-        }
-        return terminals
-    }
-
     // Share one discovery pass across regular panes. Inspect process arguments
     // off the UI thread, only for opted-in SSH connections without a watch.
     private func monitorTerminals() {
@@ -843,35 +866,6 @@ final class WorkspaceController {
                 }
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
-        }
-    }
-
-    // Only read Ghostty on the main actor. Resolve all live TTYs together on
-    // the writer, keeping the previous bindings of not-yet-opened tabs.
-    private func prepareCheckpoint() -> @Sendable (Session) -> Session {
-        let server = settings.restoreTmux ? tmux : nil
-        let rememberSSH = settings.sshRestore != .off
-        var terminals: [String: (tty: String?, ssh: SSHDestination.Source?)] = [:]
-        if server != nil || rememberSSH {
-            for (id, terminal) in regularTerminals where terminal.pendingSSH == nil {
-                let tty = server == nil ? nil : terminal.ttyName
-                terminals[id.uuidString] = (tty, rememberSSH ? terminal.sshProcess : nil)
-            }
-        }
-        return { [terminals] state in
-            var copy = state
-            var bindings = server == nil ? [:] : state.tmuxSessions ?? [:]
-            var destinations = rememberSSH ? state.sshDestinations ?? [:] : [:]
-            let clients = terminals.isEmpty ? [:] : server?.clients() ?? [:]
-            for (id, terminal) in terminals {
-                // Ghostty opens its PTY asynchronously. Don't forget an
-                // existing tmux session before there's a TTY to check.
-                if let tty = terminal.tty { bindings[id] = clients[tty] }
-                destinations[id] = bindings[id] == nil ? terminal.ssh?.destination : nil
-            }
-            copy.tmuxSessions = bindings.isEmpty ? nil : bindings
-            copy.sshDestinations = destinations.isEmpty ? nil : destinations
-            return copy
         }
     }
 

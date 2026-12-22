@@ -124,6 +124,27 @@ struct Session: Codable, Equatable, Sendable {
         return tabs.count == ids.count ? tabs : []
     }
 
+    // Terminal discovery can yield to other actions. Validate the entire
+    // selection again before inserting anything, ignoring URL/title updates.
+    mutating func insertDuplicates(_ copies: [Tab], of sources: [Tab]) -> Bool {
+        let ids = Set(sources.map(\.id))
+        let current = tabs(matching: ids)
+        guard let first = sources.first, copies.count == sources.count,
+              current.count == sources.count, zip(current, sources).allSatisfy({
+                  $0.id == $1.id && $0.root.panes.map(\.id) == $1.root.panes.map(\.id)
+              }) else { return false }
+        let target = sources.first { $0.id == tab?.id } ?? first
+        // Reverse insertion preserves the order of copies at the pin boundary.
+        for (source, copy) in zip(sources, copies).reversed() {
+            guard let (group, index) = tabLocation(source.id) else { continue }
+            let previous = workspaces[group].selection
+            workspaces[group].insert(copy, at: index + 1)
+            if source.id == target.id { selectedWorkspace = workspaces[group].id }
+            else { workspaces[group].selection = previous }
+        }
+        return true
+    }
+
     mutating func togglePin(_ id: UUID) {
         guard let (group, index) = tabLocation(id) else { return }
         var workspace = workspaces[group]

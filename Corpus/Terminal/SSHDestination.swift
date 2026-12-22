@@ -12,7 +12,7 @@ enum SSHRestoreMode: String, Sendable {
         }
     }
 
-    enum Startup: Equatable {
+    enum Startup: Equatable, Sendable {
         case local, ask(SSHDestination), connect(SSHDestination, command: String)
     }
 
@@ -90,8 +90,8 @@ struct SSHDestination: Codable, Equatable, Sendable {
         return result.isValid ? result : nil
     }
 
-    // Resolve foreground PIDs on the checkpoint writer, never on the UI thread.
-    enum Source: Sendable {
+    // Resolve foreground PIDs off the UI thread, for checkpointing or a user-requested copy.
+    enum Source: Equatable, Sendable {
         case launched(SSHDestination), foreground(pid_t)
 
         var destination: SSHDestination? {
@@ -133,27 +133,15 @@ struct SSHDestination: Codable, Equatable, Sendable {
     /// OpenSSH handles configuration, host keys and authentication. Only the
     /// local command is shell-quoted here; ssh passes the payload to a second
     /// shell on the server. Never expand $SHELL on the Mac.
-    func command(tryTmux: Bool = false) -> String? {
+    func command(tryTmux: Bool = false, duplicating client: RemoteTmuxClient? = nil) -> String? {
         guard isValid else { return nil }
         var args = ["/usr/bin/env", "/usr/bin/ssh"]
         if let port { args += ["-p", String(port)] }
-        let attach = tryTmux || tmuxSession != nil
+        let attach = client != nil || tryTmux || tmuxSession != nil
         if attach { args.append("-t") }
         args += ["--", destination]
         if attach {
-            var remote = "tmux attach-session"
-            if let tmuxSession, !tmuxSession.isEmpty {
-                // Quote the exact target remotely too (zsh expands leading '=').
-                remote += #" -t "=\#(tmuxSession)""#
-            }
-            // Let tmux choose an unattached session first. If this client
-            // landed on a busy one, give it an independent current window.
-            // run-shell -C (3.2+) expands the numeric ID inside tmux, never
-            // a session name in a shell. Only the new session gets cleanup.
-            let shared = "#{&&:#{session_many_attached},#{>=:#{version},3.2}}"
-            let cleanup = "#{?#{>=:#{version},3.4},keep-last,on}"
-            let group = "new-session -t #{session_id} ; set-option destroy-unattached \(cleanup)"
-            remote += #" \; if-shell -F "\#(shared)" "run-shell -C \"\#(group)\"""#
+            let remote = RemoteTmuxClient.attach(session: tmuxSession, duplicating: client)
             args.append(#"'\#(remote) || exec "$SHELL" -l'"#)
         }
         return args.joined(separator: " ")

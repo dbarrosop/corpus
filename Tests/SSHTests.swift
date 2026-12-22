@@ -30,7 +30,8 @@ final class SSHTests: XCTestCase {
         XCTAssertEqual(SSHRestoreMode.automatic.startup(for: destination),
                        .connect(destination, command: "/usr/bin/env /usr/bin/ssh -p 2202 -- user@sample.invalid"))
         let attach = try XCTUnwrap(destination.command(tryTmux: true))
-        XCTAssertTrue(attach.hasPrefix("/usr/bin/env /usr/bin/ssh -p 2202 -t -- user@sample.invalid 'tmux attach-session "))
+        XCTAssertTrue(attach.hasPrefix("/usr/bin/env /usr/bin/ssh -p 2202 -t -- user@sample.invalid '"))
+        XCTAssertTrue(attach.contains("tmux attach-session "))
         XCTAssertTrue(attach.hasSuffix(#" || exec "$SHELL" -l'"#))
         XCTAssertEqual(SSHRestoreMode.tmux.startup(for: destination), .connect(destination, command: attach))
     }
@@ -40,7 +41,8 @@ final class SSHTests: XCTestCase {
         XCTAssertEqual(named.tmuxSession, "build-1")
         XCTAssertEqual(SSHDestination.parse(["-tt", "work", "tmux attach-session -t =build-1"]), named)
         let command = try XCTUnwrap(named.command())
-        XCTAssertTrue(command.hasPrefix(#"/usr/bin/env /usr/bin/ssh -t -- work 'tmux attach-session -t "=build-1" "#))
+        XCTAssertTrue(command.hasPrefix("/usr/bin/env /usr/bin/ssh -t -- work '"))
+        XCTAssertTrue(command.contains(#"tmux attach-session -t "=build-1" "#))
         XCTAssertTrue(command.hasSuffix(#" || exec "$SHELL" -l'"#))
         XCTAssertEqual(SSHRestoreMode.automatic.startup(for: named), .connect(named, command: command))
         XCTAssertEqual(SSHRestoreMode.tmux.startup(for: named), .connect(named, command: command))
@@ -57,6 +59,20 @@ final class SSHTests: XCTestCase {
         }
     }
 
+    func testOnlyValidatedRemotePTYNamesCanReachTmuxLookup() throws {
+        for tty in ["/dev/pts/12", "/dev/ttys012"] {
+            let remote = try XCTUnwrap(RemoteTmuxClient(title: RemoteTmuxClient.marker + tty))
+            let ssh = SSHDestination(destination: "dev@work", port: nil)
+            let command = try XCTUnwrap(ssh.command(duplicating: remote))
+            XCTAssertTrue(command.contains("#{==:#{client_tty},\(tty)}"))
+            XCTAssertFalse(String(decoding: try JSONEncoder().encode(ssh), as: UTF8.self).contains(tty))
+        }
+        for tty in ["", "not-a-tty", "/dev/pts/2;sh", "/dev/$(id)", "/dev/\n", "/dev/#{host}", "/dev/a,b",
+                    "/dev/../bad", "/dev/\"x", "/dev/'x", "/dev/" + String(repeating: "a", count: 300)] {
+            XCTAssertNil(RemoteTmuxClient(title: RemoteTmuxClient.marker + tty))
+        }
+    }
+
     @MainActor
     func testAutomaticStartupDoesNotPromptAndRetainsTargetBeforePTYIsReady() throws {
         let ssh = SSHDestination(destination: "work", port: 2222, tmuxSession: "build")
@@ -66,6 +82,25 @@ final class SSHTests: XCTestCase {
         XCTAssertNil(terminal.pendingSSH)
         XCTAssertNotNil(terminal.surface)
         XCTAssertEqual(terminal.sshProcess?.destination, ssh)
+        terminal.receiveTitle(RemoteTmuxClient.marker + "/dev/pts/1")
+        XCTAssertNil(terminal.remoteTmuxClient, "A login without the generated tmux handshake must ignore markers")
+    }
+
+    @MainActor
+    func testDuplicateSSHRebuildsLoginAndRetainsNamedTmuxTarget() throws {
+        // Use cat in the PTY. Duplicate must rebuild an allowlisted login,
+        // never reuse whatever command text created the original terminal.
+        let login = SSHDestination(destination: "dev@work", port: 2202)
+        let named = SSHDestination(destination: "dev@work", port: 2202, tmuxSession: "build")
+        func duplicate(_ ssh: SSHDestination) -> SSHRestoreMode.Startup {
+            let terminal = TerminalView(directory: "/tmp", ssh: .connect(ssh, command: "/bin/cat"))
+            defer { terminal.close() }
+            let probe = TerminalProbe(terminal, checkTmux: false, checkSSH: true)
+            return probe.duplicate(clients: [:], tryTmux: false).ssh
+        }
+        XCTAssertEqual(duplicate(login), .connect(login, command: "/usr/bin/env /usr/bin/ssh -p 2202 -- dev@work"))
+        XCTAssertEqual(duplicate(named), .connect(named, command: try XCTUnwrap(named.command())))
+        XCTAssertEqual(duplicate(SSHDestination(destination: "bad;name", port: nil)), .local)
     }
 
     @MainActor

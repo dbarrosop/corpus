@@ -115,6 +115,8 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         fullscreen.keyEquivalentModifierMask = [.control, .command]
 
         let tabs = submenu("Tabs")
+        command(tabs, "Duplicate Tab", "", #selector(duplicateTab))
+        tabs.addItem(.separator())
         command(tabs, "Next Tab", "\t", #selector(nextTab), .control)
         command(tabs, "Previous Tab", "\t", #selector(previousTab), [.control, .shift])
         command(tabs, "Move Tab Up", "", #selector(moveUpInSidebar))
@@ -163,10 +165,15 @@ extension WorkspaceWindowController: NSMenuItemValidation {
              #selector(balanceSplits), #selector(detachPane): return model.hasSplit
         case #selector(closeActive):
             return NSApp.keyWindow !== window || model.hasSplit || model.session.tab?.isPinned == false
-        case #selector(renameTab), #selector(splitRight), #selector(splitBelow),
+        case #selector(renameTab), #selector(duplicateTab), #selector(splitRight), #selector(splitBelow),
              #selector(terminalRight), #selector(terminalBelow): return model.session.tab != nil
         default: return true
         }
+    }
+
+    @objc private func duplicateTab() {
+        guard let id = model.session.tab?.id else { return }
+        Task { [model] in await model.duplicateTabs([id]) }
     }
 
     @objc private func togglePin() {

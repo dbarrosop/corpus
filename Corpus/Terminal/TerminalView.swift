@@ -22,6 +22,8 @@ final class TerminalView: NSView {
     private let directory: String
     private(set) var pendingSSH: SSHDestination?
     private(set) var launchedSSH: SSHDestination?
+    private(set) var remoteTmuxClient: RemoteTmuxClient?
+    private var expectsTmuxClient = false
     var sshWatch: SSHExitWatch?
     // A replacement SSH PTY must never type into or discard an existing shell.
     var localShell: TerminalView?
@@ -74,7 +76,17 @@ final class TerminalView: NSView {
         if let surface { ghostty_surface_set_focus(surface, window?.firstResponder === self) }
     }
 
+    func receiveTitle(_ title: String) {
+        if expectsTmuxClient, let client = RemoteTmuxClient(title: title) {
+            remoteTmuxClient = client
+            expectsTmuxClient = false
+            return
+        }
+        onTitle?(title)
+    }
+
     private func start(command: String?) {
+        expectsTmuxClient = launchedSSH != nil && command?.contains(RemoteTmuxClient.announcement) == true
         setAccessibilityElement(true)
         setAccessibilityRole(.textArea)
         setAccessibilityLabel("Terminal")

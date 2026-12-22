@@ -444,6 +444,20 @@ private final class CompactTabView: NSView {
         else { browser.reload() }
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let id else { return nil }
+        let menu = NSMenu()
+        let item = menu.addItem(withTitle: "Duplicate Tab", action: #selector(duplicateTab(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = id
+        return menu
+    }
+
+    @objc private func duplicateTab(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        Task { [model] in await model.duplicateTabs([id]) }
+    }
+
     @objc private func closeTab() {
         if let id, !pinned { model.closeTab(id) }
     }

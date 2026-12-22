@@ -245,6 +245,7 @@ private struct TabRow: View {
                                 + (alert.map { ", " + $0.label } ?? ""))
             .accessibilityAddTraits((selection.isEditing ? marked : active) ? .isSelected : [])
             .accessibilityAction(named: tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
+            .accessibilityAction(named: "Duplicate Tab") { duplicate([tab.id]) }
             if !tab.isPinned && (hovering || (active && !tab.showsPanes)) {
                 Button { model.closeTab(tab.id) } label: {
                     Image(systemName: "xmark").font(.caption).frame(width: 18, height: 22)
@@ -269,6 +270,7 @@ private struct TabRow: View {
             if contextIDs.count > 1 {
                 multiTabMenu(contextIDs)
             } else {
+                Button("Duplicate Tab") { duplicate([tab.id]) }
                 Button(tab.isPinned ? "Unpin Tab" : "Pin Tab") { model.togglePin(tab.id) }
                 if group.id == model.session.selectedWorkspace && group.selection != tab.id && !tab.isPinned {
                     Button("Join to Right of Active Pane") { model.joinTab(tab.id, direction: .right) }
@@ -290,11 +292,16 @@ private struct TabRow: View {
         }
     }
 
+    private func duplicate(_ ids: Set<UUID>) {
+        Task { await model.duplicateTabs(ids) }
+    }
+
     @ViewBuilder
     private func multiTabMenu(_ ids: Set<UUID>) -> some View {
         let tabs = model.session.tabs(matching: ids)
         let pages = model.chatGPTPages(in: tabs).count
         Text("\(ids.count) Tabs Selected")
+        Button("Duplicate \(ids.count) Tabs") { duplicate(ids) }
         if tabs.contains(where: { !$0.isPinned }) {
             Button("Pin Selected Tabs") { model.setPinned(true, for: ids); selection.clear() }
         }
@@ -428,6 +435,9 @@ private struct SidebarPaneRow: View {
         .modifier(SidebarDrop(model: model, target: .pane(tab: tab.id, id: pane.id)))
         .contextMenu {
             ExplainInChatGPTButton(pane: pane, model: model)
+            Button("Duplicate Pane to New Tab") {
+                Task { await model.duplicateTabs([tab.id], only: pane.id) }
+            }
             Button("Move Pane to New Tab") { model.detachPane(pane.id) }
             if group.tabs.count > 1 {
                 Menu("Move Pane to Tab") {

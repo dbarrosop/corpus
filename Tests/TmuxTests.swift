@@ -233,7 +233,49 @@ final class TmuxTests: XCTestCase {
     }
 
     @MainActor
-    func testRemoteRestoresShareWindowsButNotWindowSelection() async throws {
+    func testDuplicateFollowsLiveTmuxPaneWithoutRestoreOrDetachingSource() async throws {
+        let server = try TestServer()
+        let old = try server.start("previous")
+        defer { _ = try? server.run("kill-server") }
+        let current = try server.start("current")
+        let target = "$\(current.id)"
+        try server.run("new-window", "-t", target + ":", "-n", "second", "/bin/cat")
+        let pane = try server.run("split-window", "-t", target + ":", "-P", "-F", "#{pane_id}", "/bin/cat")
+            .trimmingCharacters(in: .newlines)
+        var state = Session()
+        let tab = Tab(.terminal(directory: "/tmp"))
+        state.workspace.insert(tab)
+        state.tmuxSessions = [tab.focus.uuidString: old]
+        let model = WorkspaceController(session: state, tmux: server.tmux)
+        defer { model.shutdown() }
+        model.settings.restoreTmux = true
+        model.showSelection()
+        model.settings.restoreTmux = false
+        func client(_ view: TerminalView, in session: TmuxSession) async throws -> String {
+            for _ in 0..<100 {
+                if let tty = view.ttyName, server.tmux.clients()[tty] == session { return tty }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw WorkspaceError("Terminal didn't attach to the expected tmux session")
+        }
+        let source = try XCTUnwrap(model.terminal)
+        let tty = try await client(source, in: old)
+        try server.run("switch-client", "-c", tty, "-t", target)
+        await model.duplicateTabs([tab.id])
+        let copy = try XCTUnwrap(model.terminal)
+        XCTAssertFalse(copy === source)
+        let other = try await client(copy, in: current)
+        XCTAssertNotEqual(tty, other)
+        let clients = try server.run("list-clients", "-F", "#{client_tty} #{pane_id}")
+        XCTAssertEqual(Set(clients.components(separatedBy: .newlines).filter { !$0.isEmpty }),
+                       ["\(tty) \(pane)", "\(other) \(pane)"])
+        XCTAssertNil(model.prepareCheckpoint()(model.session).tmuxSessions)
+        try server.run("detach-client", "-t", other)
+        XCTAssertEqual(server.tmux.clients(), [tty: current])
+    }
+
+    @MainActor
+    func testRemoteRestoreAndDuplicateStartOnSamePaneButSwitchWindowsIndependently() async throws {
         let server = try TestServer()
         let original = try server.start("project")
         defer { _ = try? server.run("kill-server") }
@@ -244,19 +286,29 @@ final class TmuxTests: XCTestCase {
 
         // Use the generated SSH payload and a real Ghostty PTY, substituting
         // a local shell and the isolated socket for the network connection.
-        func connect(_ name: String? = nil) throws -> TerminalView {
+        func connect(_ name: String? = nil, duplicating terminal: TerminalView? = nil) throws -> TerminalView {
             let ssh = SSHDestination(destination: "work", port: nil, tmuxSession: name)
-            let prefix = "/usr/bin/env /usr/bin/ssh -t -- work 'tmux "
-            let command = try XCTUnwrap(ssh.command(tryTmux: true))
+            let prefix = "/usr/bin/env /usr/bin/ssh -t -- work '"
+            let command: String
+            if let terminal {
+                let probe = TerminalProbe(terminal, checkTmux: false, checkSSH: true)
+                guard case .connect(_, let copy) = probe.duplicate(clients: [:], tryTmux: true).ssh else {
+                    throw WorkspaceError("Missing duplicate SSH command")
+                }
+                command = copy
+            } else {
+                command = try XCTUnwrap(ssh.command(tryTmux: true))
+            }
             guard command.hasPrefix(prefix) else { throw WorkspaceError("Unexpected SSH command") }
             let executable = server.tmux.executable.path.replacingOccurrences(of: "'", with: "'\\''")
-            let local = #"/usr/bin/env -u TMUX -u TMUX_PANE /bin/sh -c '"$1" -f /dev/null -L "$2" "#
+            let local = #"/usr/bin/env -u TMUX -u TMUX_PANE /bin/sh -c 'bin=$1; socket=$2; tmux() { "$bin" -f /dev/null -L "$socket" "$@"; }; "#
                 + command.dropFirst(prefix.count) + " sh '\(executable)' '\(server.tmux.socketName)'"
             return TerminalView(directory: "/tmp", ssh: .connect(ssh, command: local))
         }
         func binding(_ view: TerminalView, excluding: TmuxSession? = nil) async throws -> TmuxSession {
             for _ in 0..<100 {
-                if let tty = view.ttyName, let session = server.tmux.clients()[tty], session != excluding {
+                if view.remoteTmuxClient != nil, let tty = view.ttyName,
+                   let session = server.tmux.clients()[tty], session != excluding {
                     return session
                 }
                 try await Task.sleep(for: .milliseconds(20))
@@ -278,13 +330,39 @@ final class TmuxTests: XCTestCase {
         try server.run("select-window", "-t", "\(base):0")
         XCTAssertEqual(try server.run("display-message", "-p", "-t", group, "#{window_index}"), "1\n")
         XCTAssertEqual(try server.run("display-message", "-p", "-t", base, "#{window_index}"), "0\n")
+
+        // The base session is on window 0, the source group is on 1, and
+        // there is an unattached decoy. Neither a saved name nor tmux's
+        // default choice can identify the window in the second tab.
+        let other = try server.start("other")
+        let selection = try server.run("split-window", "-t", "\(group):1", "-P", "-F", "#{window_id} #{pane_id}", "/bin/cat")
+        XCTAssertEqual(second.remoteTmuxClient?.tty, try XCTUnwrap(second.ttyName))
+        // A later title, even one imitating the handshake, can't redirect a duplicate.
+        second.receiveTitle(RemoteTmuxClient.marker + (try XCTUnwrap(first.ttyName)))
+        XCTAssertEqual(second.remoteTmuxClient?.tty, second.ttyName)
+        let duplicate = try connect(duplicating: second)
+        defer { duplicate.close() }
+        let clone = try await binding(duplicate, excluding: peer)
+        XCTAssertNotEqual(clone, original)
+        XCTAssertNotEqual(clone, other)
+        let copy = "$\(clone.id)"
+        func selected(_ session: String) throws -> String {
+            try server.run("display-message", "-p", "-t", session, "#{window_id} #{pane_id}")
+        }
+        XCTAssertEqual(try selected(copy), selection)
+        XCTAssertEqual(try selected(group), selection)
+        XCTAssertNotEqual(try selected(base), selection)
+        try server.run("select-window", "-t", "\(copy):0")
+        XCTAssertEqual(try selected(copy), try selected(base))
+        XCTAssertEqual(try selected(group), selection)
+        try server.run("detach-client", "-t", XCTUnwrap(duplicate.ttyName))
         try server.run("detach-client", "-t", XCTUnwrap(second.ttyName))
-        XCTAssertEqual(try server.run("list-sessions", "-F", "#{session_id}"), base + "\n")
+        let remaining = try server.run("list-sessions", "-F", "#{session_id}")
+        XCTAssertEqual(Set(remaining.split(separator: "\n").map(String.init)), ["$\(other.id)", base])
         XCTAssertEqual(server.tmux.clients(), [try XCTUnwrap(first.ttyName): original])
 
         // A named attachment must still share the requested project's windows,
         // not an unrelated unattached session that tmux would otherwise prefer.
-        let other = try server.start("other")
         let named = try connect("project")
         defer { named.close() }
         let linked = try await binding(named, excluding: original)

@@ -5,6 +5,40 @@ import XCTest
 
 final class WorkspaceTests: XCTestCase {
     @MainActor
+    func testSplitShortcutsChoosePaneTypeAndDirectionRegardlessOfFocus() throws {
+        let cases: [(NSEvent.ModifierFlags, SplitDirection, Bool)] = [
+            (.command, .right, true),
+            ([.command, .shift], .below, true),
+            ([.command, .option], .right, false),
+            ([.command, .option, .shift], .below, false)
+        ]
+        for (flags, direction, browser) in cases {
+            let model = WorkspaceController(session: Session())
+            let controller = WorkspaceWindowController(model: model)
+            let window = try XCTUnwrap(controller.window)
+            defer { window.orderOut(nil); model.shutdown() }
+
+            // Start from the opposite type to catch shortcuts that copy the focused pane.
+            if browser { model.newTerminal() } else { model.showSelection() }
+            let original = try XCTUnwrap(model.session.tab)
+            // Let AppKit translate Shift and Option instead of hard-coding the resulting characters.
+            let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 2, keyDown: true))
+            event.flags = CGEventFlags(rawValue: UInt64(flags.rawValue))
+            let key = try XCTUnwrap(NSEvent(cgEvent: event))
+            XCTAssertTrue(controller.makeMenu().performKeyEquivalent(with: key))
+            let tab = try XCTUnwrap(model.session.tab)
+            guard case let .split(_, axis, _, .leaf(first), .leaf(second)) = tab.root else {
+                return XCTFail("Expected a split for \(flags)")
+            }
+            XCTAssertEqual(tab.id, original.id)
+            XCTAssertEqual(first.id, original.focus)
+            XCTAssertEqual(axis, direction)
+            XCTAssertEqual(second.content.isBrowser, browser)
+            XCTAssertEqual(tab.focus, second.id)
+        }
+    }
+
+    @MainActor
     func testExplainInChatGPTCommandSplitsTheCurrentPageToTheRight() throws {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)

@@ -63,7 +63,8 @@ New links from macOS open in the first workspace named **default** in the curren
 | ⌘Y / ⌥⌘J | Show history / downloads |
 | ⇧⌘N | Private workspace |
 | ⌥⌘I / ⌥⌘U | Toggle Web Inspector access / view the live page DOM |
-| ⌘D / ⇧⌘D | Split right / below with a new pane of the focused type |
+| ⌘D / ⇧⌘D | New browser pane to the right / below |
+| ⌥⌘D / ⌥⇧⌘D | New terminal pane to the right / below |
 | ⌘W / ⇧⌘T | Close focused pane or last tab / reopen most recently closed whole tab |
 | ⌘1…⌘9 | Select by position within this workspace. Hold ⌘ to see the numbers in place of tab icons in the toolbar and sidebar. |
 | ⌃Tab / ⌃⇧Tab | Next / previous tab, wrapping |
@@ -71,6 +72,8 @@ New links from macOS open in the first workspace named **default** in the curren
 | ⌘C / ⌘V | Copy / paste; ⌃C remains terminal interrupt |
 
 The toolbar keeps the current workspace’s tabs in one row. The selected browser tab emphasizes the hostname and port, shows plain HTTP in orange and shortens long paths from the middle. Reload/Stop is on the right. Hover a tab to show its close button. Drag a tab left or right to the insertion line to reorder it within its pinned or unpinned group. Click **+** for a new browser tab or Option-click for a terminal. When tabs don’t fit, use the down arrow beside **+** to see all of them. Click the workspace name beside the sidebar toggle to switch workspaces.
+
+If ⌥⌘D toggles the Dock, disable or reassign the Dock hiding shortcut in **System Settings → Keyboard → Keyboard Shortcuts**.
 
 Use the split menu at the right of the toolbar to choose **either** type in either direction. Click a pane to focus it, drag a divider to resize it, and drag the sidebar edge to change width. Right-click a tab or workspace name in the sidebar to rename it. Clearing a tab's custom name restores automatic titles. Closing a tab with its × in the sidebar or toolbar closes the entire tree. Reopening restores layout, not a closed process.
 

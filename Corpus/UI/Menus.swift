@@ -99,10 +99,10 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         }
         command(view, "Toggle Sidebar", "s", #selector(sidebar), [.command, .shift])
         view.addItem(.separator())
-        command(view, "Split Right", "d", #selector(splitRight))
-        command(view, "Split Below", "d", #selector(splitBelow), [.command, .shift])
-        command(view, "Split Right with Terminal", "", #selector(terminalRight))
-        command(view, "Split Below with Terminal", "", #selector(terminalBelow))
+        command(view, "Split Right with Browser", "d", #selector(browserRight))
+        command(view, "Split Below with Browser", "d", #selector(browserBelow), [.command, .shift])
+        command(view, "Split Right with Terminal", "d", #selector(terminalRight), [.command, .option])
+        command(view, "Split Below with Terminal", "d", #selector(terminalBelow), [.command, .option, .shift])
         view.addItem(.separator())
         command(view, "Next Pane", "]", #selector(nextPane), [.command, .option])
         command(view, "Previous Pane", "[", #selector(previousPane), [.command, .option])
@@ -165,7 +165,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
              #selector(balanceSplits), #selector(detachPane): return model.hasSplit
         case #selector(closeActive):
             return NSApp.keyWindow !== window || model.hasSplit || model.session.tab?.isPinned == false
-        case #selector(renameTab), #selector(duplicateTab), #selector(splitRight), #selector(splitBelow),
+        case #selector(renameTab), #selector(duplicateTab), #selector(browserRight), #selector(browserBelow),
              #selector(terminalRight), #selector(terminalBelow): return model.session.tab != nil
         default: return true
         }
@@ -215,8 +215,8 @@ extension WorkspaceWindowController: NSMenuItemValidation {
     @objc private func reload() { model.browser?.reload() }
     @objc private func toggleAdaptiveDarkMode() { model.browser?.toggleAdaptiveDarkMode() }
     @objc private func sidebar() { model.toggleSidebar() }
-    @objc private func splitRight() { model.split(.right) }
-    @objc private func splitBelow() { model.split(.below) }
+    @objc private func browserRight() { model.split(.right, browser: true) }
+    @objc private func browserBelow() { model.split(.below, browser: true) }
     @objc private func terminalRight() { model.split(.right, browser: false) }
     @objc private func terminalBelow() { model.split(.below, browser: false) }
     @objc private func moveUpInSidebar() { model.reorderTab(-1) }

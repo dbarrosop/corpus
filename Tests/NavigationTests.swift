@@ -178,7 +178,7 @@ final class NavigationTests: XCTestCase {
         let trailing = try XCTUnwrap(model.session.tab?.id)
         model.selectIndex(0)
         let link = try XCTUnwrap(URL(string: "http://127.0.0.1:1/first"))
-        model.browser?.onOpen?(link)
+        model.browser?.onOpen?(link, .foregroundTab)
         let child = try XCTUnwrap(model.session.tab?.id)
         XCTAssertEqual(model.session.workspace.tabs.map(\.id), [opener, child, trailing])
 
@@ -218,7 +218,7 @@ final class NavigationTests: XCTestCase {
 
         model.split(.right, browser: true)
         model.toggleZoom()
-        model.browser?.onOpen?(link)
+        model.browser?.onOpen?(link, .backgroundTab)
         XCTAssertFalse(model.zoomed)
         XCTAssertTrue(model.browser === page)
         model.cyclePane(1)

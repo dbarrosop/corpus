@@ -246,11 +246,24 @@ final class WorkspaceController {
     private func makeLive(_ pane: Pane, popup: WKWebViewConfiguration? = nil,
                           startup: TerminalStartup? = nil) -> LivePane {
         let id = pane.id
-        let open: (URL) -> Void = { [weak self] url in
+        let open: (URL, BrowserSession.LinkTarget) -> Void = { [weak self] url, target in
             guard let self, self.session.tab?.root.pane(id) != nil else { return }
+            if target == .beside {
+                self.focus(id)
+                self.openPane(.browser(url), beside: .right)
+                return
+            }
             if self.focusOpenLink(url) { return }
-            self.session.workspace.insertAfterSelection(Tab(.browser(url)))
-            self.showSelection()
+            let tab = Tab(.browser(url))
+            self.session.workspace.insertAfterSelection(tab, select: target == .foregroundTab)
+            if target == .backgroundTab {
+                // Start loading without rebuilding the canvas or moving first responder.
+                self.live[tab.focus] = self.makeLive(tab.current)
+                self.onUpdate?(.sidebar)
+                self.scheduleHibernation()
+            } else {
+                self.showSelection()
+            }
         }
         switch pane.content {
         case let .browser(url):
@@ -285,11 +298,6 @@ final class WorkspaceController {
                 }
             }
             browser.onOpen = open
-            browser.onOpenBeside = { [weak self] url in
-                guard let self, self.session.tab?.root.panes.contains(where: { $0.id == id }) == true else { return }
-                self.focus(id)
-                self.openPane(.browser(url), beside: .right)
-            }
             var lastURL = url
             browser.onChange = { [weak self, weak browser] in
                 guard let self, let browser else { return }
@@ -305,7 +313,7 @@ final class WorkspaceController {
         case let .terminal(directory):
             let start = startup ?? restoredTerminal(id)
             let terminal = TerminalView(directory: directory, reattach: start.reattach, tmux: tmux, ssh: start.ssh)
-            terminal.onOpen = open
+            terminal.onOpen = { open($0, .foregroundTab) }
             bind(terminal, to: id, directory: directory)
             return .terminal(terminal)
         }

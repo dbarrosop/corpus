@@ -3,6 +3,8 @@ import WebKit
 
 @MainActor
 final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
+    enum LinkTarget { case backgroundTab, foregroundTab, beside }
+
     let webView: WKWebView
     let adaptiveDarkMode: AdaptiveDarkMode
     let context: BrowserContext
@@ -16,8 +18,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     let isPopup: Bool
     var openerTabID: UUID?
     var onChange: (() -> Void)?
-    var onOpen: ((URL) -> Void)?
-    var onOpenBeside: ((URL) -> Void)?
+    var onOpen: ((URL, LinkTarget) -> Void)?
     var lastVisible = ContinuousClock.now
     var receivedInput = false
     var openedPopup = false
@@ -131,7 +132,6 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.stopLoading()
         onChange = nil
         onOpen = nil
-        onOpenBeside = nil
         onVisit = nil
         onNavigation = nil
         onPopup = nil
@@ -169,8 +169,10 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         if action.navigationType == .linkActivated,
            action.modifierFlags.contains(.command) || action.buttonNumber == 2 {
             if url.isWebAddress {
-                if action.modifierFlags.contains(.option) { onOpenBeside?(url) }
-                else { onOpen?(url) }
+                let flags = action.modifierFlags
+                if flags.contains(.option) { onOpen?(url, .beside) }
+                else if flags.contains(.command), !flags.contains(.shift) { onOpen?(url, .backgroundTab) }
+                else { onOpen?(url, .foregroundTab) }
             }
             return .cancel
         }

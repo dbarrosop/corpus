@@ -38,7 +38,7 @@ Quit Corpus, run `make install`, then open `/Applications/Corpus.app`. In **Corp
 
 Open an HTTP(S) link from macOS, a terminal, bookmarks, history, `corpus open`, or by ⌘-clicking or middle-clicking a web link. If the URL is already open anywhere in the **current profile**, Corpus focuses that tab and pane instead of opening a duplicate. The query and fragment must match. Explicit split requests still create a pane.
 
-New tabs opened by a web page or terminal appear immediately to the right of their opener. If the opener is pinned, the new tab goes just after the pinned group.
+⌘-click a web link to load a new tab in the background. ⇧⌘-click to switch to the new tab instead. New tabs opened by a web page or terminal appear immediately to the right of their opener. If the opener is pinned, the new tab goes just after the pinned group.
 
 New links from macOS open in the first workspace named **default** in the current profile (case-insensitive), creating it if needed. Other links open in the current workspace. Private links stay private. A link that launches Corpus uses the restored profile. If the matching pane shares a split with a dormant terminal, Corpus zooms the browser pane so the shell or SSH session won’t start until you restore the split (⌥⌘Z).
 

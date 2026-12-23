@@ -13,16 +13,18 @@ struct Workspace: Identifiable, Codable, Equatable, Sendable {
     var selectedIndex: Int? { tabs.firstIndex { $0.id == selection } }
     var paneIDs: [UUID] { tabs.flatMap { $0.root.panes.map(\.id) } }
 
-    mutating func insert(_ tab: Tab, at index: Int? = nil) {
+    mutating func insert(_ tab: Tab, at index: Int? = nil, select: Bool = true) {
         let boundary = tabs.prefix(while: \.isPinned).count
         let range = tab.isPinned ? 0...boundary : boundary...tabs.count
         tabs.insert(tab, at: min(range.upperBound, max(range.lowerBound, index ?? range.upperBound)))
-        selection = tab.id
-        expanded = true
+        if select || selection == nil {
+            selection = tab.id
+            expanded = true
+        }
     }
 
-    mutating func insertAfterSelection(_ tab: Tab) {
-        insert(tab, at: selectedIndex.map { $0 + 1 })
+    mutating func insertAfterSelection(_ tab: Tab, select: Bool = true) {
+        insert(tab, at: selectedIndex.map { $0 + 1 }, select: select)
     }
 
     mutating func remove(at index: Int) -> Tab {

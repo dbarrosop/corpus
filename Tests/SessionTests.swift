@@ -37,7 +37,7 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(state.isValid)
     }
 
-    func testSQLiteRoundTripAndRedaction() throws {
+    func testSQLiteRoundTripKeepsFullWebRoutes() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -46,7 +46,8 @@ final class SessionTests: XCTestCase {
         var session = try store.load()
         store.schedule(session) { _ in XCTFail("Failed background save") }
         let pane = try XCTUnwrap(session.tab?.focus)
-        let location = URL(string: "https://example.com/docs?token=secret#access_token=secret")
+        let identifier = String(repeating: "a", count: 64) + "~" + String(repeating: "b", count: 32)
+        let location = try XCTUnwrap(URL(string: "https://chatgpt.com/dots/\(identifier)?q=a%2Bb&x=1#item/2"))
         session.update(pane, content: .browser(location))
         session.editTab {
             $0.name = "Example"
@@ -54,10 +55,11 @@ final class SessionTests: XCTestCase {
         }
         session.workspaces.append(Workspace(name: "Other"))
         try store.flush(session)
-        session.update(pane, content: .browser(URL(string: "https://example.com/docs")))
-        XCTAssertEqual(try SessionStore(file: file).load(), session)
-        XCTAssertNil(URL(string: "https://user:pass@example.com/")?.restorationAddress)
-        XCTAssertEqual(URL(string: "https://example.com/reset/secret")?.restorationAddress?.path, "/")
+        let restored = try SessionStore(file: file).load()
+        XCTAssertEqual(restored, session)
+        XCTAssertEqual(restored.pane(pane)?.content.pageURL?.absoluteString, location.absoluteString)
+        XCTAssertNil(URL(string: "https://user:pass@example.com/")?.sanitizedAddress)
+        XCTAssertEqual(URL(string: "https://example.com/reset/secret")?.sanitizedAddress?.path, "/")
     }
 
     @MainActor

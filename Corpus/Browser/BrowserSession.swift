@@ -12,7 +12,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     weak var network: NetworkRecorder?
     var onVisit: ((URL) -> Void)?
     var onNavigation: (() -> Void)?
-    var onPopup: ((WKWebViewConfiguration) -> WKWebView?)?
+    var onPopup: ((WKWebViewConfiguration, Bool) -> WKWebView?)?
     var onClosePopup: (() -> Void)?
     var onDownload: (() -> Void)?
     let isPopup: Bool
@@ -22,6 +22,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     var lastVisible = ContinuousClock.now
     var receivedInput = false
     var openedPopup = false
+    private var backgroundClick: ContinuousClock.Instant?
     private var pendingGET = false
     private(set) var finishedGET = false
     private var changePending = false
@@ -104,6 +105,15 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         onChange?()
     }
 
+    func recordInput(_ event: NSEvent) {
+        receivedInput = true
+        appLinks.recordInput(event)
+        // window.open() can arrive without the modifiers of its triggering click.
+        let flags = event.modifierFlags
+        backgroundClick = event.type == .leftMouseDown && flags.contains(.command)
+            && flags.isDisjoint(with: [.shift, .option]) ? .now : nil
+    }
+
     func toggleAdaptiveDarkMode() {
         adaptiveDarkMode.toggle()
         onChange?()
@@ -168,6 +178,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         if action.navigationType == .linkActivated,
            action.modifierFlags.contains(.command) || action.buttonNumber == 2 {
+            backgroundClick = nil
             if url.isWebAddress {
                 let flags = action.modifierFlags
                 if flags.contains(.option) { onOpen?(url, .beside) }
@@ -215,7 +226,11 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         // Returning a new view with WebKit's exact configuration preserves
         // opener/postMessage, form POST data and the profile's cookie store.
-        return onPopup?(configuration)
+        let flags = action.modifierFlags
+        let recentClick = backgroundClick.map { $0.duration(to: .now) < .seconds(1) } ?? false
+        backgroundClick = nil
+        let inBackground = !flags.contains(.shift) && (flags.contains(.command) || recentClick)
+        return onPopup?(configuration, inBackground)
     }
 
     func webViewDidClose(_ webView: WKWebView) {
@@ -232,6 +247,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         receivedInput = false
+        backgroundClick = nil
         appLinks.reset()
         network?.committed()
         adaptiveDarkMode.didCommit(webView.url)

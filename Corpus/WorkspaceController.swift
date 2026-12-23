@@ -84,6 +84,7 @@ final class WorkspaceController {
     @ObservationIgnored private let store: SessionStore?
     let tmux: Tmux?
     @ObservationIgnored var onUpdate: ((Update) -> Void)?
+    @ObservationIgnored var backgroundTabSize: (() -> NSSize)?
     @ObservationIgnored var onDownload: (() -> Void)?
     @ObservationIgnored var onTerminalOpened: (() -> Void)?
     @ObservationIgnored var onNavigation: (() -> Void)?
@@ -243,6 +244,26 @@ final class WorkspaceController {
         scheduleHibernation()
     }
 
+    @discardableResult
+    private func insertBrowserTab(_ url: URL?, inBackground: Bool, popup: WKWebViewConfiguration? = nil) -> WKWebView? {
+        let opener = session.tab?.id
+        let tab = Tab(.browser(url))
+        session.workspace.insertAfterSelection(tab, select: !inBackground)
+        let instance = makeLive(tab.current, popup: popup)
+        if popup != nil, case .browser(let child) = instance { child.openerTabID = opener }
+        live[tab.focus] = instance
+        if inBackground {
+            // A background page needs a real viewport before its first layout,
+            // even when a narrow split opened it. Don't mount it or change focus.
+            if let size = backgroundTabSize?() { instance.view.setFrameSize(size) }
+            onUpdate?(.sidebar)
+            scheduleHibernation()
+        } else {
+            showSelection()
+        }
+        return instance.view as? WKWebView
+    }
+
     private func makeLive(_ pane: Pane, popup: WKWebViewConfiguration? = nil,
                           startup: TerminalStartup? = nil) -> LivePane {
         let id = pane.id
@@ -253,17 +274,8 @@ final class WorkspaceController {
                 self.openPane(.browser(url), beside: .right)
                 return
             }
-            if self.focusOpenLink(url) { return }
-            let tab = Tab(.browser(url))
-            self.session.workspace.insertAfterSelection(tab, select: target == .foregroundTab)
-            if target == .backgroundTab {
-                // Start loading without rebuilding the canvas or moving first responder.
-                self.live[tab.focus] = self.makeLive(tab.current)
-                self.onUpdate?(.sidebar)
-                self.scheduleHibernation()
-            } else {
-                self.showSelection()
-            }
+            if target == .foregroundTab, self.focusOpenLink(url) { return }
+            self.insertBrowserTab(url, inBackground: target == .backgroundTab)
         }
         switch pane.content {
         case let .browser(url):
@@ -272,16 +284,10 @@ final class WorkspaceController {
             let browser = BrowserSession(url: state == nil ? url : nil, context: context, popup: popup,
                                          adaptiveDarkModeEnabled: adaptiveDarkModeDefault)
             browser.webView.pageZoom = Double(settings.pageZoom) / 100
-            browser.onPopup = { [weak self] config in
-                guard let self, let opener = self.session.tab, opener.root.pane(id) != nil else { return nil }
+            browser.onPopup = { [weak self] config, inBackground in
+                guard let self, self.session.tab?.root.pane(id) != nil else { return nil }
                 if case .browser(let parent) = self.live[id] { parent.openedPopup = true }
-                let tab = Tab(.browser(nil))
-                self.session.workspace.insertAfterSelection(tab)
-                let instance = self.makeLive(tab.current, popup: config)
-                if case .browser(let child) = instance { child.openerTabID = opener.id }
-                self.live[tab.focus] = instance
-                self.showSelection()
-                return instance.view as? WKWebView
+                return self.insertBrowserTab(nil, inBackground: inBackground, popup: config)
             }
             browser.onClosePopup = { [weak self] in
                 DispatchQueue.main.async { self?.closePane(id, confirm: false) }
@@ -830,10 +836,23 @@ final class WorkspaceController {
         }
     }
 
+    // A same-document navigation can update WebKit's URL just before quit,
+    // before the coalesced onChange runs. Leave dormant panes untouched.
+    private var sessionForSaving: Session {
+        var copy = session
+        for pane in session.panes where pane.content.isBrowser {
+            guard case .browser(let browser) = live[pane.id], !browser.context.profile.isPrivate,
+                  let url = browser.currentURL, url.isWebAddress, url != pane.content.pageURL else { continue }
+            copy.update(pane.id, content: .browser(url))
+            copy.update(pane.id, title: nil)
+        }
+        return copy
+    }
+
     func checkpoint() {
         saveTask?.cancel()
         saveTask = nil
-        store?.schedule(session, prepare: prepareCheckpoint()) { [weak self] error in self?.onSaveError?(error) }
+        store?.schedule(sessionForSaving, prepare: prepareCheckpoint()) { [weak self] error in self?.onSaveError?(error) }
     }
 
     // Share one discovery pass across regular panes. Inspect process arguments
@@ -886,7 +905,7 @@ final class WorkspaceController {
         sleeping.removeAll()
         saveTask?.cancel()
         for context in contexts.values { context.downloads.cancelAll() }
-        do { try store?.flush(session, prepare: prepareCheckpoint()) } catch { onSaveError?(error) }
+        do { try store?.flush(sessionForSaving, prepare: prepareCheckpoint()) } catch { onSaveError?(error) }
         for pane in live.values { pane.close() }
         live.removeAll()
         for context in contexts.values { context.extensions?.shutdown() }

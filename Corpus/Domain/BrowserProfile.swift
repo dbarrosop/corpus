@@ -68,12 +68,10 @@ private extension LayoutNode {
         switch self {
         case .leaf(var pane):
             if case let .browser(url) = pane.content {
-                let address = url?.restorationAddress
-                // Titles of searches, one-time links and app states (query,
-                // fragment or sensitive path) can carry private text. Keep a
-                // title only when its address survives sanitizing unchanged.
-                if address != url { pane.title = nil }
-                pane.content = .browser(address)
+                // Resume the exact route, including long IDs, queries and fragments.
+                // Keep the stricter library policy for site-supplied titles.
+                if url?.sanitizedAddress != url { pane.title = nil }
+                if let url, !url.isWebAddress { pane.content = .browser(nil) }
             } else {
                 pane.title = nil
             }

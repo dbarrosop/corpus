@@ -110,12 +110,13 @@ final class PaneFrame: NSView {
 
     init(id: UUID, view: NSView) {
         self.id = id
-        super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        // A live view survives its container. Keep its viewport until the canvas
+        // places it, rather than sending two resize events on every tab switch.
+        super.init(frame: NSRect(origin: .zero, size: view.frame.size))
         wantsLayer = true
         layer?.masksToBounds = true
         layer?.cornerRadius = 10
         layer?.cornerCurve = .continuous
-        view.frame = bounds
         view.autoresizingMask = [.width, .height]
         addSubview(view)
         ring.cornerRadius = 10

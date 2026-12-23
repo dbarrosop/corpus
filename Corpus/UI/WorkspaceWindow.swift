@@ -167,8 +167,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.onPane = { [weak model] in model?.focus($0) }
         window.onInput = { [weak model] id, event in
             if case .browser(let browser) = model?.live[id] {
-                browser.receivedInput = true
-                browser.appLinks.recordInput(event)
+                browser.recordInput(event)
             } else { model?.acknowledgeAlert(id) }
         }
         window.onCycle = { [weak model] in model?.cycle($0) }
@@ -176,6 +175,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.onPalette = { [weak self] in self?.showPalette() }
         window.onAddressReturn = { [weak navigation] in navigation?.handleReturn($0) ?? false }
         window.onMouseDown = { [weak navigation] in navigation?.dismissIfOutside($0) }
+        model.backgroundTabSize = { [weak workspace] in workspace?.canvas.bounds.size ?? .zero }
         model.onUpdate = { [weak self] in self?.update($0) }
         model.onSaveError = { [weak self] in self?.report($0) }
     }

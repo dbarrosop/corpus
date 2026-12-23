@@ -8,9 +8,9 @@ extension URL {
         return user == nil && password == nil
     }
 
-    // Persist only a navigable location, not userinfo, search parameters,
-    // OAuth callbacks, fragment credentials, or likely link tokens.
-    var restorationAddress: URL? {
+    // History and bookmarks deliberately omit search parameters, OAuth
+    // callbacks and likely tokens. Session tabs keep their full web URLs.
+    var sanitizedAddress: URL? {
         guard isWebAddress, var parts = URLComponents(url: self, resolvingAgainstBaseURL: false) else { return nil }
         parts.query = nil
         parts.fragment = nil

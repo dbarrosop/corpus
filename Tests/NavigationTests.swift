@@ -218,7 +218,7 @@ final class NavigationTests: XCTestCase {
 
         model.split(.right, browser: true)
         model.toggleZoom()
-        model.browser?.onOpen?(link, .backgroundTab)
+        model.browser?.onOpen?(link, .foregroundTab)
         XCTAssertFalse(model.zoomed)
         XCTAssertTrue(model.browser === page)
         model.cyclePane(1)

@@ -18,7 +18,7 @@ final class AddressTests: XCTestCase {
     func testAppLinksDoNotBypassWebOrLocalURLRestrictions() throws {
         let callback = try XCTUnwrap(URL(string: "claude://oauth/callback?code=example#state"))
         XCTAssertEqual(AppLinks.appScheme(for: callback), "claude")
-        XCTAssertNil(callback.restorationAddress)
+        XCTAssertNil(callback.sanitizedAddress)
         XCTAssertNil(Address.webURL(callback.absoluteString))
         XCTAssertNil(Address.resolve(callback.absoluteString))
         for value in ["https://example.org", "http://user:pass@example.org", "https:invalid",
@@ -40,7 +40,7 @@ final class AddressTests: XCTestCase {
         XCTAssertNil(parts.fragment)
         XCTAssertFalse(link.absoluteString.contains("+"))
         XCTAssertEqual(parts.queryItems, [URLQueryItem(name: "q", value: "explain " + page.absoluteString)])
-        XCTAssertEqual(link.restorationAddress?.absoluteString, "https://chatgpt.com/")
+        XCTAssertEqual(link.sanitizedAddress?.absoluteString, "https://chatgpt.com/")
         for value in ["file:///tmp/test", "about:blank", "https://user:pass@example.test/"] {
             XCTAssertNil(Address.chatGPTExplanation(for: try XCTUnwrap(URL(string: value))))
         }

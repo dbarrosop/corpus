@@ -4,7 +4,7 @@ import WebKit
 
 extension WorkspaceController {
     private func needsChatGPTConfirmation(_ page: URL) -> Bool {
-        profile.isPrivate || page.restorationAddress != page || BrowserPrompts.isLoopback(page.host ?? "")
+        profile.isPrivate || page.sanitizedAddress != page || BrowserPrompts.isLoopback(page.host ?? "")
     }
 
     struct ChatGPTPage: Equatable {
@@ -72,7 +72,7 @@ extension WorkspaceWindowController {
 
     @objc func toggleBookmark() {
         let profile = model.profile
-        guard !profile.isPrivate, let url = model.browser?.webView.url?.restorationAddress else { return }
+        guard !profile.isPrivate, let url = model.browser?.webView.url?.sanitizedAddress else { return }
         if let saved = model.library.bookmark(url, in: profile) {
             model.library.remove(saved)
         } else {

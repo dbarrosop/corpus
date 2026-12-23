@@ -60,12 +60,12 @@ final class BrowserLibrary {
     }
 
     func bookmark(_ url: URL, in profile: BrowserProfile) -> BrowserLink? {
-        guard let address = url.restorationAddress else { return nil }
+        guard let address = url.sanitizedAddress else { return nil }
         return bookmarks[profile.id]?[address]
     }
 
     func add(_ url: URL, kind: BrowserLink.Kind, in profile: BrowserProfile, label: String? = nil) {
-        guard !profile.isPrivate, let address = url.restorationAddress else { return }
+        guard !profile.isPrivate, let address = url.sanitizedAddress else { return }
         var visits = 1
         if let index = links.firstIndex(where: { $0.profile == profile.id && $0.kind == kind && $0.url == address }) {
             let previous = links.remove(at: index)

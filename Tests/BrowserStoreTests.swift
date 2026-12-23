@@ -101,12 +101,14 @@ final class BrowserStoreTests: XCTestCase {
         XCTAssertEqual(fallback.session, original)
     }
 
-    func testClosedTabRestoresWithoutCredentials() throws {
+    func testClosedTabsKeepFullRoutesButRejectUserInfoAndNonWebURLs() throws {
         var state = Session()
-        let url = URL(string: "https://example.org/docs?code=secret")
-        state.closedTabs = [ClosedTab(workspace: state.selectedWorkspace, index: 0, tab: Tab(.browser(url)))]
+        let route = try XCTUnwrap(URL(string: "https://example.org/docs?code=123#chapter"))
+        let urls = [route, URL(string: "https://user:pass@example.org/"), URL(string: "file:///tmp/private")]
+        state.closedTabs = urls.map { ClosedTab(workspace: state.selectedWorkspace, index: 0, tab: Tab(.browser($0))) }
         let data = try JSONEncoder().encode(state.snapshot)
-        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("secret"))
-        XCTAssertEqual(try JSONDecoder().decode(Session.self, from: data).closedTabs?.count, 1)
+        let saved = try JSONDecoder().decode(Session.self, from: data)
+        XCTAssertEqual(saved.closedTabs?.map { $0.tab.current.content }, [.browser(route), .browser(nil), .browser(nil)])
+        XCTAssertTrue(saved.isValid)
     }
 }

@@ -27,7 +27,7 @@ extension BrowserSession {
         if webView.isLoading || !finishedGET { return .navigation }
         if webView.isInspectable { return .inspector }
         if webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none { return .media }
-        guard let url = webView.url, url.restorationAddress == url else { return .address }
+        guard let url = webView.url, url.sanitizedAddress == url else { return .address }
         return nil
     }
 

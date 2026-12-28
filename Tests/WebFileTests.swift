@@ -33,14 +33,14 @@ final class WebFileTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
     }
 
-    func testExportQuarantinesNewAndReplacedFiles() throws {
+    func testPublishedDownloadIsQuarantined() throws {
         let destination = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: destination) }
-        for content in [Data("original".utf8), Data([0, 1, 0xff])] {
-            try WebFile.saveExport(content, to: destination)
-            XCTAssertEqual(try Data(contentsOf: destination), content)
-            let file = URL(fileURLWithPath: destination.path)
-            XCTAssertNotNil(try file.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties)
-        }
+        let download = try WebFile(destination: destination)
+        let content = Data([0, 1, 0xff])
+        try content.write(to: download.stagingURL)
+        try download.publishDownload()
+        XCTAssertEqual(try Data(contentsOf: destination), content)
+        XCTAssertNotNil(try destination.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties)
     }
 }

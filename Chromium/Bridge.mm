@@ -77,48 +77,24 @@ public:
     IMPLEMENT_REFCOUNTING(Filter);
 };
 
-class Document final : public CefResourceRequestHandler {
-    __weak ChromiumView *view_;
-    CefRefPtr<Filter> filter_;
 #if DEBUG
+// Only XCTest's synthetic documents need a custom resource handler.
+class Fixture final : public CefResourceRequestHandler {
+    CefRefPtr<Filter> filter_;
+    std::string html_;
 public:
-    std::string html;
+    Fixture(CefRefPtr<Filter> filter, const std::string &html) : filter_(filter), html_(html) {}
     CefRefPtr<CefResourceHandler> GetResourceHandler(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
                                                      CefRefPtr<CefRequest>) override {
-        if (html.empty()) return nullptr;
-        return new CefStreamResourceHandler("text/html", CefStreamReader::CreateForData(html.data(), html.size()));
+        return new CefStreamResourceHandler("text/html", CefStreamReader::CreateForData(html_.data(), html_.size()));
     }
-#endif
-public:
-    Document(ChromiumView *view, CefRefPtr<Filter> filter) : view_(view), filter_(filter) {}
     ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                                      CefRefPtr<CefRequest> request, CefRefPtr<CefCallback> callback) override {
         return filter_->OnBeforeResourceLoad(browser, frame, request, callback);
     }
-    bool OnResourceResponse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> request,
-                            CefRefPtr<CefResponse> response) override {
-        CefResponse::HeaderMap values;
-        response->GetHeaderMap(values);
-        NSMutableDictionary *headers = [NSMutableDictionary dictionary];
-        for (const auto &[key, value] : values) {
-            NSString *name = string(key);
-            if ([name caseInsensitiveCompare:@"Set-Cookie"] != NSOrderedSame) headers[name] = string(value);
-        }
-        CefRequest::HeaderMap fields;
-        request->GetHeaderMap(fields);
-        NSMutableDictionary *sent = [NSMutableDictionary dictionary];
-        for (const auto &[key, value] : fields) sent[string(key)] = string(value);
-        NSString *url = string(request->GetURL());
-        int status = response->GetStatus();
-        __weak ChromiumView *weak = view_;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            ChromiumView *view = weak;
-            if (view.responded) view.responded(url, status, sent, headers);
-        });
-        return false;
-    }
-    IMPLEMENT_REFCOUNTING(Document);
+    IMPLEMENT_REFCOUNTING(Fixture);
 };
+#endif
 
 class ProtocolObserver final : public CefDevToolsMessageObserver {
     __weak ChromiumView *view_;
@@ -166,6 +142,7 @@ public:
 
 @interface ChromiumView (Lifecycle)
 - (void)attach:(CefRefPtr<CefBrowser>)browser;
+- (void)detach;
 @end
 
 static CefRefPtr<CefBrowser> standalone(NSString *, CefRefPtr<CefRequestContext>);
@@ -206,6 +183,53 @@ CefWindowInfo childWindow(ChromiumView *view) {
     info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
     return info;
 }
+
+void browserClosed(int id) {
+    std::erase_if(extensions, [id](const auto &entry) { return entry.second == id; });
+    browsers.erase(id);
+    if (browsers.empty() && quitting) CefQuitMessageLoop();
+}
+
+// The frontend is a separate Chrome-style browser. Leave Chromium's own
+// dialogs, downloads and keyboard handling intact; never give DevTools the
+// inspected page’s navigation, permission or popup callbacks.
+class DevToolsClient final : public CefClient, public CefLifeSpanHandler, public CefLoadHandler {
+    __weak ChromiumView *frontend_;
+    int id_ = 0;
+public:
+    explicit DevToolsClient(ChromiumView *frontend) : frontend_(frontend) {}
+    CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
+    CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
+
+    void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
+        browsers.insert(browser->GetIdentifier());
+        // Additional windows can inherit this client. Only the original
+        // DevTools frontend can receive panel-selection commands.
+        if (!id_) {
+            id_ = browser->GetIdentifier();
+            [frontend_ attach:browser];
+        }
+        if (quitting) browser->GetHost()->CloseBrowser(true);
+    }
+
+    void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int status) override {
+        ChromiumView *view = frontend_;
+        if (browser->GetIdentifier() == id_ && frame->IsMain() && view.loaded)
+            view.loaded(string(frame->GetURL()), status);
+    }
+
+    void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+        if (browser->GetIdentifier() == id_) {
+            ChromiumView *view = frontend_;
+            // Release the browser before Swift cleans up the frontend so
+            // that close() cannot issue commands to a closing CEF host.
+            [view detach];
+            if (view.didClose) view.didClose();
+        }
+        browserClosed(browser->GetIdentifier());
+    }
+    IMPLEMENT_REFCOUNTING(DevToolsClient);
+};
 
 class Client final : public CefClient, public PageHandlers, public CefRequestHandler, public CefLifeSpanHandler,
                      public CefDisplayHandler, public CefLoadHandler, public CefFindHandler, public CefKeyboardHandler, public CefFocusHandler {
@@ -263,11 +287,8 @@ public:
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
-        int id = browser->GetIdentifier();
         pending_.clear();
-        std::erase_if(extensions, [id](const auto &entry) { return entry.second == id; });
-        browsers.erase(id);
-        if (browsers.empty() && quitting) CefQuitMessageLoop();
+        browserClosed(browser->GetIdentifier());
     }
 
     void OnAddressChange(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, const CefString &url) override {
@@ -319,18 +340,15 @@ public:
 #if DEBUG
     std::mutex fixtureLock;
     std::string fixtureURL, fixtureBody;
-#endif
     CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(
         CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request,
         bool navigation, bool, const CefString &, bool &) override {
         if (!navigation || !frame || !frame->IsMain()) return nullptr;
-        CefRefPtr<Document> doc = new Document(view_, filter_);
-#if DEBUG
         std::lock_guard guard(fixtureLock);
-        if (request->GetURL() == fixtureURL) doc->html = fixtureBody;
-#endif
-        return doc;
+        if (!fixtureBody.empty() && request->GetURL() == fixtureURL) return new Fixture(filter_, fixtureBody);
+        return nullptr;
     }
+#endif
     bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, int id,
                        const CefString &url, const CefString &, cef_window_open_disposition_t disposition,
                        bool gesture, const CefPopupFeatures &, CefWindowInfo &info, CefRefPtr<CefClient> &client,
@@ -427,7 +445,7 @@ void ChromiumQuit() {
     if (quitting) return;
     quitting = true;
     if (browsers.empty()) CefQuitMessageLoop();
-    // Includes standalone DevTools, settings and extension-created windows.
+    // Includes DevTools, settings and extension-created windows.
     const auto windows = browsers;
     for (int id : windows) {
         if (auto browser = CefBrowserHost::GetBrowserByIdentifier(id))
@@ -454,7 +472,7 @@ static CefRefPtr<CefBrowser> standalone(NSString *url, CefRefPtr<CefRequestConte
 - (BOOL)startInProfile:(ChromiumProfile *)profile {
     if (_closed || _browser || quitting || !profile->context) return NO;
     // An empty initial URL has no renderer until the first navigation.
-    // Start a real blank document so CDP can register document-start probes.
+    // Start a real blank document so CDP is available before navigation.
     CefRefPtr<Client> client = new Client(self, profile->filter);
     if (profile->needsProfileLoad) {
         // Chromium loads non-default persistent profiles asynchronously.
@@ -528,11 +546,18 @@ static CefRefPtr<CefBrowser> standalone(NSString *url, CefRefPtr<CefRequestConte
 }
 - (BOOL)hasForwardEntry { return _browser && _browser->CanGoForward(); }
 - (void)closeDevTools { if (_browser) _browser->GetHost()->CloseDevTools(); }
-- (void)showDevTools {
-    if (!_browser) return;
+- (NSWindow *)openDevTools:(ChromiumView *)frontend {
+    if (!_browser || _closed || quitting || self.hasDevTools || frontend.hasBrowser) return nil;
+    // CEF requires Chrome style for DevTools, but SetAsChild forces Alloy
+    // on macOS. Obtain the Chrome window after ShowDevTools returns (its
+    // native handle is not yet available during OnAfterCreated).
     CefWindowInfo info;
     info.runtime_style = CEF_RUNTIME_STYLE_CHROME;
-    _browser->GetHost()->ShowDevTools(info, new Client, CefBrowserSettings(), CefPoint());
+    _browser->GetHost()->ShowDevTools(info, new DevToolsClient(frontend), CefBrowserSettings(), CefPoint());
+    if (!frontend->_browser) return nil;
+    NSView *handle = CAST_CEF_WINDOW_HANDLE_TO_NSVIEW(frontend->_browser->GetHost()->GetWindowHandle());
+    if (!handle.window) [self closeDevTools];
+    return handle.window;
 }
 
 - (void)close {

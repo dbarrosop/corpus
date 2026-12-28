@@ -93,6 +93,7 @@ final class WorkspaceView: NSView {
         }
         needsLayout = true
         layoutSubtreeIfNeeded()
+        tools.attach()
     }
 
     private func dockHeight(_ height: CGFloat, available: CGFloat) -> CGFloat {

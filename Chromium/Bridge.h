@@ -45,8 +45,6 @@ CORPUS_HANDLER_PROPERTIES
 @property(nonatomic, copy, nullable) void (^progressChanged)(double fraction);
 @property(nonatomic, copy, nullable) BOOL (^beforeNavigation)(NSString *url, NSString *method, BOOL gesture, BOOL form);
 @property(nonatomic, copy, nullable) void (^committed)(NSString *address);
-@property(nonatomic, copy, nullable) void (^responded)(NSString *address, int status,
-    NSDictionary<NSString *, NSString *> *requestHeaders, NSDictionary<NSString *, NSString *> *responseHeaders);
 @property(nonatomic, copy, nullable) void (^loaded)(NSString *address, int status);
 @property(nonatomic, copy, nullable) void (^failed)(NSString *error, BOOL terminated);
 @property(nonatomic, copy, nullable) ChromiumView *_Nullable (^popup)(NSString *address, BOOL background);
@@ -70,7 +68,7 @@ CORPUS_HANDLER_PROPERTIES
 - (void)focus;
 - (void)zoom:(double)scale;
 - (void)search:(NSString *)text forward:(BOOL)forward next:(BOOL)next;
-- (void)showDevTools;
+- (nullable NSWindow *)openDevTools:(ChromiumView *)frontend NS_SWIFT_NAME(openDevTools(frontend:));
 - (void)closeDevTools;
 - (void)close;
 - (BOOL)sendProtocolMessage:(NSData *)message;

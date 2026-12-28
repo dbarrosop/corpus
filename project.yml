@@ -26,8 +26,6 @@ targets:
         compilerFlags: -DCEF_USE_SANDBOX -DNDEBUG -fno-rtti -fno-exceptions
       - path: Chromium/Bridge.h
         buildPhase: none
-      - path: Inspector/NetworkProbe.js
-        buildPhase: resources
       - path: .build/ghostty-src/zig-out/share/ghostty
         type: folder
         buildPhase: resources

@@ -243,121 +243,6 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testLiveNetworkCaptureAndCleanup() async throws {
-        let (listener, port) = try await startServer()
-        defer { listener.cancel() }
-        let model = WorkspaceController(session: Session())
-        let controller = WorkspaceWindowController(model: model)
-        let window = try XCTUnwrap(controller.window)
-        window.makeKeyAndOrderFront(nil)
-        model.showSelection()
-        let browser = try XCTUnwrap(model.browser)
-        let view = browser.webView
-        defer { controller.developerPanel?.close(); window.orderOut(nil); model.shutdown() }
-        let root = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
-        browser.load(root.appendingPathComponent("first"))
-        try await waitFor(view, path: "/first")
-        _ = try await view.callAsyncJavaScript("""
-            window.savedFetch = fetch;
-            await (await fetch('/plain?token=hidden')).text();
-            return true;
-            """, arguments: [:], in: nil, contentWorld: .page)
-        controller.showDeveloperTools()
-        let tools = try XCTUnwrap(controller.developerPanel)
-        let log = tools.network
-        XCTAssertEqual(tools.section, .overview)
-        func wait(_ condition: () -> Bool, line: UInt = #line) async throws {
-            for _ in 0..<150 {
-                if condition() { return }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTFail(log.notice ?? "Network recorder did not receive expected events", line: line)
-        }
-        try await wait { log.entries.contains { $0.url.path == "/plain" } }
-        let passive = try XCTUnwrap(log.entries.first { $0.url.path == "/plain" })
-        XCTAssertEqual(passive.url.query, "token=hidden")
-        XCTAssertNil(passive.preview)
-        XCTAssertNil(passive.method)
-        XCTAssertTrue(passive.missingBody(response: true).contains("predates"))
-        XCTAssertTrue(log.recording)
-        let sibling = BrowserSession(url: nil, context: browser.context)
-        XCTAssertNil(sibling.network)
-        sibling.close()
-        let result = try await view.callAsyncJavaScript("""
-            const response = await fetch('/api?key=hidden', {method:'POST',
-                headers:{'Content-Type':'application/json','X-Secret':'hidden',
-                         'Authorization':'Bearer ' + 'x'.repeat(1024)},body:'{"q":7}'});
-            const data = await response.json();
-            const xhr = new XMLHttpRequest();
-            xhr.open('GET', '/missing');
-            xhr.send();
-            return data.result;
-            """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? Int, 42)
-        try await wait {
-            log.entries.contains { $0.url.path == "/api" && $0.preview != nil && $0.timing != nil }
-                && log.entries.contains { $0.url.path == "/missing" && $0.preview != nil }
-        }
-        let api = try XCTUnwrap(log.entries.first { $0.url.path == "/api" })
-        XCTAssertEqual(api.status, 200)
-        XCTAssertEqual(api.payload, #"{"q":7}"#)
-        XCTAssertEqual(api.preview, #"{"result":42}"#)
-        XCTAssertEqual(api.requestHeaders["authorization"], "Bearer " + String(repeating: "x", count: 1024))
-        XCTAssertEqual(api.requestHeaders["x-secret"], "hidden")
-        XCTAssertEqual(api.responseHeaders["x-fixture"], "local:test")
-        XCTAssertEqual(api.url.query, "key=hidden")
-        XCTAssertTrue(api.matches("POST /api", kind: "Fetch/XHR", errorsOnly: false))
-        XCTAssertEqual(log.entries.filter { $0.url.path == "/api" }.count, 1)
-        XCTAssertEqual(log.entries.filter { $0.matches("", kind: "All", errorsOnly: true) }.map(\.status), [404])
-        controller.showNetwork()
-        XCTAssertTrue(controller.developerPanel === tools)
-        log.record(false)
-        XCTAssertFalse(log.recording)
-        _ = try await view.callAsyncJavaScript("await fetch('/paused'); return true", arguments: [:], in: nil, contentWorld: .page)
-        let restored = try await view.evaluateJavaScript("fetch === savedFetch")
-        XCTAssertEqual(restored as? Bool, true)
-        log.clear()
-        log.record(true)
-        _ = try await view.callAsyncJavaScript("await fetch('/after'); return true", arguments: [:], in: nil, contentWorld: .page)
-        try await wait { log.entries.contains { $0.url.path == "/after" && $0.preview != nil } }
-        XCTAssertEqual(log.entries.map(\.url.path), ["/after"])
-        log.preserveLog = true
-        browser.load(try XCTUnwrap(URL(string: "/next?secret=hidden", relativeTo: root)?.absoluteURL))
-        XCTAssertTrue(tools.window === window)
-        try await waitFor(view, path: "/next")
-        try await wait { log.entries.contains { $0.url.path == "/next" && $0.timing != nil } }
-        let doc = try XCTUnwrap(log.entries.first { $0.url.path == "/next" })
-        XCTAssertEqual(doc.status, 200)
-        XCTAssertEqual(doc.method, "GET")
-        XCTAssertEqual(doc.responseHeaders["content-type"], "text/html")
-        XCTAssertEqual(doc.url.query, "secret=hidden")
-        XCTAssertTrue(doc.missingBody(response: true).contains("browser-managed"))
-        XCTAssertTrue(log.entries.contains { $0.url.path == "/after" })
-        log.preserveLog = false
-        browser.load(root.appendingPathComponent("final"))
-        try await waitFor(view, path: "/final")
-        XCTAssertEqual(log.entries.map(\.url.path), ["/final"])
-        let (other, secondPort) = try await startServer()
-        defer { other.cancel() }
-        // The script must catch requests made before commit callbacks even on a new origin.
-        browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(secondPort)/early")))
-        try await waitFor(view, path: "/early")
-        try await wait { log.entries.contains { $0.url.path == "/startup" && $0.preview != nil } }
-        let startup = try XCTUnwrap(log.entries.first { $0.url.path == "/startup" })
-        XCTAssertTrue(startup.missingBody(response: false).contains("no payload"))
-        XCTAssertTrue(log.recording)
-        XCTAssertTrue(controller.developerPanel === tools)
-        XCTAssertTrue(tools.window === window)
-        _ = try await view.evaluateJavaScript("window.wrappedFetch = fetch; void 0")
-        tools.close()
-        XCTAssertFalse(log.recording)
-        let unwrapped = try await view.evaluateJavaScript("fetch !== wrappedFetch")
-        XCTAssertEqual(unwrapped as? Bool, true)
-        XCTAssertTrue(log.entries.isEmpty)
-        XCTAssertNil(browser.network)
-    }
-
-    @MainActor
     func testCompactAddressReloadAndFullURLSelection() async throws {
         let (listener, port) = try await startServer()
         defer { listener.cancel() }
@@ -412,7 +297,6 @@ final class NavigationTests: XCTestCase {
         let browser = BrowserSession(url: nil)
         defer { browser.close() }
         let view = browser.webView
-        let log = NetworkRecorder(browser: browser)
         browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/form")))
         try await waitFor(view, path: "/form")
         XCTAssertFalse(view.canGoBack)
@@ -425,7 +309,6 @@ final class NavigationTests: XCTestCase {
             """)
         try await waitFor(view, path: "/submitted")
         XCTAssertFalse(browser.finishedGET, "A GET form is not safe to hibernate")
-        XCTAssertEqual(log.entries.first?.method, "GET")
         XCTAssertNil(view.saveHistory(scroll: .zero))
     }
 

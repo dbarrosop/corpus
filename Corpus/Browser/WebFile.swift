@@ -18,17 +18,6 @@ final class WebFile {
     deinit { try? FileManager.default.removeItem(at: directory) }
 
     func publishDownload() throws {
-        try publish(replacing: false)
-    }
-
-    static func saveExport(_ data: Data, to destination: URL) throws {
-        let file = try WebFile(destination: destination)
-        try data.write(to: file.stagingURL, options: .withoutOverwriting)
-        // The export save panel confirms replacements, unlike downloads.
-        try file.publish(replacing: true)
-    }
-
-    private func publish(replacing: Bool) throws {
         var file = stagingURL
         // Preserve any quarantine metadata Chromium already attached. Don't
         // add request URLs or other browsing data to the system record.
@@ -40,8 +29,7 @@ final class WebFile {
 
         // Staging is on the destination volume. Even a file created while
         // the download was in flight must not be overwritten.
-        let flags = replacing ? 0 : UInt32(RENAME_EXCL)
-        guard renamex_np(file.path, destination.path, flags) == 0 else {
+        guard renamex_np(file.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }

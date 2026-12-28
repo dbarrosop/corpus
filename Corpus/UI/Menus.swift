@@ -77,10 +77,10 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         extensions.delegate = self
 
         let develop = submenu("Develop")
-        command(develop, "Developer Tools…", "j", #selector(showDeveloperTools), [.command, .shift])
+        command(develop, "Show Chromium DevTools", "j", #selector(showDeveloperTools), [.command, .shift])
         command(develop, "Show Network…", "e", #selector(showNetwork), [.command, .shift])
         command(develop, "Reload from Origin", "r", #selector(reloadOrigin), [.command, .option])
-        command(develop, "Chromium DevTools", "i", #selector(toggleInspection), [.command, .option])
+        command(develop, "Toggle Chromium DevTools", "i", #selector(toggleInspection), [.command, .option])
         command(develop, "View Page DOM", "u", #selector(showDOM), [.command, .option])
         command(develop, "Copy Page URL as cURL", "", #selector(copyAsCurl))
         develop.addItem(.separator())
@@ -109,6 +109,8 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(view, "Balance All Splits", "", #selector(balanceSplits))
         command(view, "Move Pane to New Tab", "", #selector(detachPane))
         let fullscreen = view.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        // Toggle the workspace even when the docked inspector is key.
+        fullscreen.target = window
         fullscreen.keyEquivalentModifierMask = [.control, .command]
 
         let tabs = submenu("Tabs")
@@ -144,7 +146,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
             item.state = mode?.canToggle == true && mode?.isEnabled == true ? .on : .off
             return mode?.canToggle == true
         case #selector(toggleInspection):
-            item.state = model.browser?.webView.isInspectable == true ? .on : .off
+            item.state = developerPanel == nil ? .off : .on
             return model.browser != nil
         case #selector(toggleBookmark): return model.browser?.webView.url?.isWebAddress == true && !model.profile.isPrivate
         case #selector(reload), #selector(findInPage), #selector(findNext), #selector(findPrevious),

@@ -17,8 +17,6 @@ final class BrowserView: ChromiumView {
     private var sequence: Int32 = 0
     private var isolatedWorld: Int?
     private var document = 0
-    private var registrations = 0
-    private var awaitingBrowser: [(BrowserView) -> Void] = []
     private enum Navigation { case load(String), reload, reloadFromOrigin }
     private var deferredNavigation: Navigation?
     var url: URL?
@@ -33,9 +31,36 @@ final class BrowserView: ChromiumView {
     private var restoredScroll: CGPoint?
     private var findResult: (@MainActor (Bool) -> Void)?
     private var previousQuery = ""
-    var isInspectable: Bool {
-        get { hasDevTools }
-        set { if newValue { showDevTools() } else { closeDevTools() } }
+
+    // CloseDevTools clears CEF’s HasDevTools immediately, but Chrome may
+    // still focus the dying frontend if asked to reopen before OnBeforeClose.
+    private var inspector: BrowserView?
+    private var pendingInspector: ((BrowserView) -> Void)?
+
+    func whenInspectorAvailable(_ action: @escaping (BrowserView) -> Void) {
+        pendingInspector = action
+        resumeInspector()
+    }
+
+    private func resumeInspector() {
+        guard hasBrowser, inspector == nil, let pendingInspector else { return }
+        self.pendingInspector = nil
+        pendingInspector(self)
+    }
+
+    func attachInspector(_ frontend: BrowserView, onClose: @escaping () -> Void) -> NSWindow? {
+        guard let window = openDevTools(frontend: frontend) else { return nil }
+        inspector = frontend
+        frontend.didClose = { [weak self, weak frontend] in
+            frontend?.close()
+            // Don't re-enter ShowDevTools from the lifetime callback.
+            DispatchQueue.main.async { [weak self] in
+                self?.inspector = nil
+                onClose()
+                self?.resumeInspector()
+            }
+        }
+        return window
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -51,10 +76,8 @@ final class BrowserView: ChromiumView {
         ready = { [weak self] in
             guard let self else { return }
             zoom(pageZoom)
-            let waiting = awaitingBrowser
-            awaitingBrowser.removeAll()
-            for register in waiting { register(self) }
             resumeNavigation()
+            if pendingInspector != nil { DispatchQueue.main.async { [weak self] in self?.resumeInspector() } }
             if window?.firstResponder === self { focus() }
         }
         resultReceived = { [weak self] id, success, data in
@@ -91,27 +114,8 @@ final class BrowserView: ChromiumView {
         }
     }
 
-    // A brand new renderer may not yet have acknowledged its document-start
-    // probes when the user loads a URL or reloads. Don't let navigation race
-    // that acknowledgement and miss the page's first inline fetch or log.
-    func registerDocumentScript(_ source: String, completion: @escaping Reply) {
-        let register: (BrowserView) -> Void = { view in
-            view.registrations += 1
-            view.command("Page.enable")
-            view.command("Page.addScriptToEvaluateOnNewDocument", ["source": source]) { [weak view] result in
-                completion(result)
-                guard let view else { return }
-                view.registrations -= 1
-                // Loading inside the CDP observer would re-enter Chromium.
-                DispatchQueue.main.async { [weak view] in view?.resumeNavigation() }
-            }
-        }
-        if hasBrowser { register(self) }
-        else { awaitingBrowser.append(register) }
-    }
-
     private func resumeNavigation() {
-        guard hasBrowser, registrations == 0, let navigation = deferredNavigation else { return }
+        guard hasBrowser, let navigation = deferredNavigation else { return }
         deferredNavigation = nil
         switch navigation {
         case .load(let address): super.navigate(address)
@@ -151,7 +155,7 @@ final class BrowserView: ChromiumView {
 
     override func close() {
         deferredNavigation = nil
-        awaitingBrowser.removeAll()
+        pendingInspector = nil
         super.close()
         cancelCommands()
     }
@@ -232,14 +236,6 @@ final class BrowserView: ChromiumView {
         }
         let source = "(async ({\(arguments.keys.joined(separator: ","))}) => {\n\(body)\n})(\(String(decoding: values, as: UTF8.self)))"
         evaluateJavaScript(source, in: nil, in: world) { completionHandler?($0) }
-    }
-
-    @discardableResult
-    func callAsyncJavaScript(_ body: String, arguments: [String: Any], in frame: Never?, contentWorld: World) async throws -> Any? {
-        let output: ScriptValue = await withCheckedContinuation { continuation in
-            callAsyncJavaScript(body, arguments: arguments, in: nil, in: contentWorld) { continuation.resume(returning: ScriptValue($0)) }
-        }
-        return try output.result.get()
     }
 
     func find(_ text: String, backwards: Bool, completion: @escaping @MainActor (Bool) -> Void) {

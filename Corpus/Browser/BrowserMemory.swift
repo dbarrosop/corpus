@@ -25,7 +25,7 @@ extension BrowserSession {
         if context.profile.isPrivate || webView.window != nil { return .unavailable }
         if receivedInput { return .input }
         if webView.isLoading || !finishedGET { return .navigation }
-        if webView.isInspectable { return .inspector }
+        if webView.hasDevTools { return .inspector }
         if webView.capturingCamera || webView.capturingMicrophone { return .media }
         guard let url = webView.url, url.sanitizedAddress == url else { return .address }
         return nil

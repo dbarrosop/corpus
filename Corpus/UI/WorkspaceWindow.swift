@@ -158,9 +158,6 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             self.sourcePanel?.close()
             self.sourcePanel = nil
-            // A navigation within this pane is exactly what Network needs to
-            // observe. A terminated web process has already lost its recorder.
-            if self.model.browser?.network == nil { self.closePageTools() }
         }
         model.onDownload = { [weak self] in self?.showLibrary(.downloads, focus: false) }
         model.onTerminalOpened = { [weak self] in

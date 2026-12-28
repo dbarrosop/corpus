@@ -110,11 +110,6 @@ extension WorkspaceWindowController {
         return panel
     }
 
-    @objc func toggleInspection() {
-        guard let web = model.browser?.webView else { return }
-        web.isInspectable.toggle()
-    }
-
     @objc func showDOM() {
         guard let web = model.browser?.webView else { return }
         let script = "document.documentElement.outerHTML"

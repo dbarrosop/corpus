@@ -8,7 +8,6 @@ final class BrowserSession: NSObject {
     let adaptiveDarkMode: AdaptiveDarkMode
     let context: BrowserContext
     let appLinks = AppLinks()
-    weak var network: NetworkRecorder?
     var onVisit: ((URL) -> Void)?
     var onNavigation: (() -> Void)?
     var onPopup: ((Bool) -> BrowserView?)?
@@ -102,20 +101,10 @@ final class BrowserSession: NSObject {
                 return false
             }
             guard context.rulesValid else { fail("Check blocking rules in Profiles."); return false }
-            var request = URLRequest(url: url)
-            request.httpMethod = method
             pendingGET = method == "GET" && !form
             finishedGET = false
-            network?.willNavigate(request)
-            network?.started()
             onNavigation?()
             return true
-        }
-        webView.responded = { [weak self] address, code, sent, headers in
-            guard let network = self?.network, let url = URL(string: address),
-                  let response = HTTPURLResponse(url: url, statusCode: Int(code), httpVersion: nil, headerFields: headers)
-            else { return }
-            network.response(response, requestHeaders: sent)
         }
         webView.committed = { [weak self] address in
             guard let self, let url = URL(string: address), url.isWebAddress else { return }
@@ -125,14 +114,12 @@ final class BrowserSession: NSObject {
             overlay.isHidden = true
             webView.url = url
             webView.didCommit()
-            network?.committed()
             adaptiveDarkMode.didCommit(url)
             requestedURL = url
             changed()
         }
         webView.loaded = { [weak self] address, status in
             guard let self, !closed, let url = URL(string: address), url.isWebAddress, status > 0 else { return }
-            network?.finished()
             finishedGET = pendingGET
             pendingGET = false
             adaptiveDarkMode.documentReady()
@@ -143,7 +130,7 @@ final class BrowserSession: NSObject {
         }
         webView.failed = { [weak self] error, crashed in
             if crashed {
-                self?.network?.close()
+                self?.webView.closeDevTools()
                 self?.onNavigation?()
             }
             self?.fail(error)
@@ -184,7 +171,6 @@ final class BrowserSession: NSObject {
 
     private func fail(_ error: String) {
         finishedGET = false
-        network?.finished(error: WorkspaceError(error))
         message.stringValue = error
         overlay.isHidden = false
         retry.isHidden = requestedURL == nil
@@ -237,7 +223,6 @@ final class BrowserSession: NSObject {
         guard !closed else { return }
         closed = true
         resetHandlers()
-        network?.close()
         webView.close()
         onChange = nil
         onOpen = nil

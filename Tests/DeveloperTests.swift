@@ -1,276 +1,8 @@
-import Network
-import SwiftUI
+import AppKit
 import XCTest
 @testable import Corpus
 
 final class DeveloperTests: XCTestCase {
-    @MainActor
-    func testNetworkLogBoundariesAndHAR() throws {
-        let url = try XCTUnwrap(URL(string: "https://example.org/path?key=hidden#token"))
-        XCTAssertEqual(NetworkEntry.requestURL(url), url)
-        XCTAssertNil(NetworkEntry.requestURL(URL(string: "https://user:pass@example.org/")))
-        XCTAssertNil(NetworkEntry.requestURL(URL(string: "data:text/plain,hidden")))
-        let fields = NetworkEntry.headers(["Set-Cookie": "hidden", "Authorization": "hidden", "Cookie": "hidden",
-                                           "X-API-Key": "hidden", "Content-Type": "application/json"])
-        XCTAssertEqual(fields, ["set-cookie": "hidden", "authorization": "hidden", "cookie": "hidden",
-                                "x-api-key": "hidden", "content-type": "application/json"])
-        let browser = BrowserSession(url: nil)
-        let log = NetworkRecorder(browser: browser)
-        defer { log.close(); browser.close() }
-        let sample = try JSONDecoder().decode(ResourceSample.self, from: Data("""
-            {"url":"\(url.absoluteString)","type":"fetch","start":1000,"duration":2,"status":401,"transfer":123}
-            """.utf8))
-        log.receive(Array(repeating: sample, count: 1001))
-        XCTAssertEqual(log.entries.count, 1001)
-        XCTAssertEqual(Set(log.entries.map(\.id)).count, 1001)
-        var row = try XCTUnwrap(log.entries.last)
-        row.payload = "hidden input"
-        row.preview = "hidden response"
-        row.requestHeaders = ["authorization": "hidden"]
-        row.responseHeaders = fields
-        XCTAssertTrue(row.matches("401 example", kind: "Fetch/XHR", errorsOnly: true))
-        XCTAssertTrue(row.matches("key=hidden", kind: "All", errorsOnly: false))
-        XCTAssertFalse(row.matches("", kind: "Doc", errorsOnly: false))
-        var sensitive = row
-        sensitive.failure = "hidden failure detail"
-        sensitive.responseHeaders["content-type"] = "application/hidden"
-        sensitive.responseHeaders["location"] = "https://example.org/next?hidden=1"
-        let sanitized = try NetworkArchive.data([sensitive], sanitized: true)
-        let redacted = String(decoding: sanitized, as: UTF8.self)
-        XCTAssertFalse(redacted.contains("hidden"))
-        XCTAssertFalse(redacted.contains("#token"))
-        row.requestHeaders["cookie"] = "sid=abc==; lang=en"
-        row.responseHeaders["set-cookie"] = "token=updated; HttpOnly; Secure"
-        let data = try NetworkArchive.data([row])
-        let archive = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
-        XCTAssertEqual(archive["log"]?["version"] as? String, "1.2")
-        let entries = try XCTUnwrap(archive["log"]?["entries"] as? [[String: Any]])
-        let request = try XCTUnwrap(entries.first?["request"] as? [String: Any])
-        XCTAssertEqual(request["url"] as? String, url.absoluteString)
-        XCTAssertEqual((request["queryString"] as? [[String: String]])?.first?["value"], "hidden")
-        XCTAssertEqual((request["postData"] as? [String: String])?["text"], "hidden input")
-        XCTAssertEqual((request["cookies"] as? [[String: String]])?.first?["value"], "abc==")
-        XCTAssertTrue((request["headers"] as? [[String: String]])?.contains(["name": "authorization", "value": "hidden"]) == true)
-        let response = try XCTUnwrap(entries.first?["response"] as? [String: Any])
-        XCTAssertEqual((response["content"] as? [String: Any])?["text"] as? String, "hidden response")
-        XCTAssertEqual((response["cookies"] as? [[String: Any]])?.first?["value"] as? String, "updated")
-        XCTAssertEqual(response["status"] as? Int, 401)
-        XCTAssertEqual(response["_transferSize"] as? Int, 123)
-        XCTAssertEqual(RequestDetails.format("plain text"), "plain text")
-        XCTAssertTrue(RequestDetails.format(#"{"number":42}"#).contains("\n"))
-    }
-
-    func testRequestCurl() throws {
-        let url = try XCTUnwrap(URL(string: "https://example.org/items?tag=a&tag=b"))
-        var row = NetworkEntry(url: url, type: "fetch", start: 0)
-        row.method = "PATCH"
-        row.requestHeaders = ["authorization": "Bearer test", "x-text": "a'b", "@file": "ignored"]
-        row.payload = "@don't $(echo run)"
-        let curl = TerminalLinks.curl(for: row)
-        XCTAssertEqual(curl, #"curl --globoff --request 'PATCH' --header 'authorization: Bearer test'"#
-                       + #" --header 'x-text: a'\''b' --data-raw '@don'\''t $(echo run)' -- 'https://example.org/items?tag=a&tag=b'"#)
-        row.setPayload(Data([0, 255, 13]))
-        XCTAssertTrue(TerminalLinks.curl(for: row).contains("base64 -D | curl"))
-        XCTAssertEqual(row.bodyData(response: false), Data([0, 255, 13]))
-    }
-
-    @MainActor
-    func testNavigationHeadersAndQueryParameters() throws {
-        let browser = BrowserSession(url: nil)
-        let log = NetworkRecorder(browser: browser)
-        defer { browser.close() }
-        let url = try XCTUnwrap(URL(string: "https://example.org/items?tag=a%26b&tag=c&empty=#section"))
-        var request = URLRequest(url: url)
-        request.setValue("session=fixture", forHTTPHeaderField: "Cookie")
-        request.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
-        log.willNavigate(request)
-        log.started()
-        let responseURL = try XCTUnwrap(URL(string: "https://example.org/items?tag=a%26b&tag=c&empty="))
-        log.response(try XCTUnwrap(HTTPURLResponse(url: responseURL, statusCode: 200, httpVersion: "HTTP/1.1",
-                                                  headerFields: ["Set-Cookie": "session=updated; HttpOnly"])))
-        let row = try XCTUnwrap(log.entries.first)
-        XCTAssertEqual(row.url, url)
-        XCTAssertEqual(row.name, "items?tag=a%26b&tag=c&empty=")
-        XCTAssertEqual(row.queryItems.map(\.name), ["tag", "tag", "empty"])
-        XCTAssertEqual(row.queryItems.map(\.value), ["a&b", "c", ""])
-        XCTAssertFalse(row.matchesURL(try XCTUnwrap(URL(string: "https://example.org/items?tag=other"))))
-        XCTAssertEqual(row.requestHeaders["cookie"], "session=fixture")
-        XCTAssertEqual(row.requestHeaders["authorization"], "Bearer fixture")
-        XCTAssertEqual(row.responseHeaders["set-cookie"], "session=updated; HttpOnly")
-    }
-
-    @MainActor
-    func testNetworkStatusHighlighting() throws {
-        let url = try XCTUnwrap(URL(string: "https://example.org/"))
-        var row = NetworkEntry(url: url, type: "fetch", start: 0)
-        XCTAssertEqual(row.statusColor, .primary) // pending
-        row.duration = 1
-        XCTAssertEqual(row.statusColor, .primary) // status not exposed
-        for code in [100, 199, 200, 204, 299, 300, 302, 304, 399, 400, 503] {
-            row.status = code
-            XCTAssertEqual(row.statusColor, code < 200 || code >= 300 ? .red : .primary, "HTTP \(code)")
-            XCTAssertEqual(row.matches("", kind: "All", errorsOnly: true), code >= 400, "HTTP \(code)")
-        }
-        row.status = nil
-        row.failure = "Fetch failed"
-        XCTAssertEqual(row.statusColor, .red)
-        XCTAssertTrue(row.failed)
-    }
-
-    @MainActor
-    func testCrossOriginRequestPreviews() async throws {
-        let (page, port) = try await startServer()
-        defer { page.cancel() }
-        let (api, apiPort) = try await startServer()
-        defer { api.cancel() }
-        let browser = BrowserSession(url: nil)
-        let log = NetworkRecorder(browser: browser)
-        defer { browser.close() }
-        let view = browser.webView
-        browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/early")))
-
-        func response(_ path: String) async throws -> NetworkEntry {
-            for _ in 0..<150 {
-                if let row = log.entries.first(where: { $0.url.path == path }),
-                   row.preview != nil || row.previewState == "opaque" { return row }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTFail(log.notice ?? "Missing preview for \(path)")
-            throw URLError(.timedOut)
-        }
-
-        // Capture at document start even if the tools were opened on a blank tab.
-        _ = try await response("/startup")
-        let corsURL = "http://127.0.0.1:\(apiPort)/cors"
-        _ = try await view.callAsyncJavaScript("""
-            const xhr = new XMLHttpRequest();
-            xhr.open('POST', '/api-json?filter=a%26b');
-            xhr.setRequestHeader('Authorization', 'Bearer fixture');
-            xhr.setRequestHeader('X-Parts', 'one');
-            xhr.setRequestHeader('x-parts', 'two');
-            xhr.responseType = 'json';
-            xhr.send();
-            const form = new XMLHttpRequest();
-            form.open('POST', url + '-form');
-            form.setRequestHeader('Accept', 'text/plain');
-            form.send(new URLSearchParams({q: 'a b'}));
-            await fetch(url + '?secret=hidden', {method: 'POST',
-                headers: {'Content-Type': 'text/plain'}, body: 'cross-origin fetch'});
-            await fetch(url + '-opaque', {method: 'POST', mode: 'no-cors', body: 'opaque request'});
-            return true;
-            """, arguments: ["url": corsURL], in: nil, contentWorld: .page)
-        let json = try await response("/api-json")
-        XCTAssertEqual(json.preview, #"{"result":42}"#)
-        XCTAssertEqual(json.url.query, "filter=a%26b")
-        XCTAssertEqual(json.requestHeaders["authorization"], "Bearer fixture")
-        XCTAssertEqual(json.requestHeaders["x-parts"], "one, two")
-        XCTAssertEqual(json.responseHeaders["x-fixture"], "local:test")
-        let cors = try await response("/cors")
-        XCTAssertEqual(cors.payload, "cross-origin fetch")
-        XCTAssertEqual(cors.requestHeaders, ["content-type": "text/plain"])
-        XCTAssertEqual(cors.url.query, "secret=hidden")
-        XCTAssertEqual(cors.responseHeaders["x-fixture"], "local:test")
-        let form = try await response("/cors-form")
-        XCTAssertEqual(form.payload, "q=a+b")
-        XCTAssertEqual(form.requestHeaders, ["accept": "text/plain"])
-        XCTAssertEqual(form.responseHeaders["x-fixture"], "local:test")
-        let opaque = try await response("/cors-opaque")
-        XCTAssertEqual(opaque.payload, "opaque request")
-        XCTAssertNil(opaque.preview)
-    }
-
-    @MainActor
-    func testDeveloperScriptsPauseAndClose() async throws {
-        let (page, port) = try await startServer()
-        defer { page.cancel() }
-        let browser = BrowserSession(url: nil)
-        let tools = DeveloperTools(browser: browser)
-        defer { browser.close() }
-        let view = browser.webView
-        func load(_ path: String, title: String) async throws {
-            browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(path)")))
-            for _ in 0..<150 where view.isLoading || view.title != title {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTAssertEqual(view.title, title)
-        }
-        func checkScripts(network: Bool, console: Bool, line: UInt = #line) async throws {
-            let expected = [network, network, console]
-            var scripts: [Bool]?
-            for _ in 0..<100 {
-                scripts = try await view.evaluateJavaScript("""
-                    [window.fetch, XMLHttpRequest.prototype.send, console.log].map(
-                        fn => !Function.prototype.toString.call(fn).includes('[native code]'))
-                    """) as? [Bool]
-                if scripts == expected { return }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTAssertEqual(scripts, expected, line: line)
-        }
-        try await load("early", title: "Early")
-        try await checkScripts(network: true, console: true)
-        tools.network.record(false)
-        try await checkScripts(network: false, console: true)
-        try await load("fixture", title: "Local page")
-        try await checkScripts(network: false, console: true)
-        tools.network.record(true)
-        try await checkScripts(network: true, console: true)
-        tools.close()
-        try await checkScripts(network: false, console: false)
-        try await load("early", title: "Early")
-        try await checkScripts(network: false, console: false)
-    }
-
-    @MainActor
-    func testCompleteNetworkBodiesAndBurst() async throws {
-        let (page, port) = try await startServer()
-        defer { page.cancel() }
-        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/fixture"))
-        let browser = BrowserSession(url: url)
-        defer { browser.close() }
-        let view = browser.webView
-        for _ in 0..<150 where view.title != "Local page" {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        // Keep the large fixture in Chromium. The page consumes the original
-        // Request and Response; the recorder must read independent copies.
-        _ = try await view.evaluateJavaScript("""
-            window.fetch = async (input, init) => {
-                if (input instanceof Request) return new Response(await input.text());
-                return new Response(init?.body || 'ok');
-            }; void 0
-            """)
-        let log = NetworkRecorder(browser: browser)
-        let size = try await view.callAsyncJavaScript("""
-            const big = '🌍'.repeat(800000) + 'end';
-            const req = new Request('/large', {method: 'POST', body: big});
-            const text = await (await fetch(req)).text();
-            await fetch('/bytes', {method: 'PUT', body: new Uint8Array([0,255,1])});
-            const form = new FormData();
-            form.append('name', 'test value');
-            await fetch('/form', {method: 'POST', body: form});
-            await Promise.all(Array.from({length: 100}, (_, i) => fetch('/burst?i=' + i)));
-            return text.length;
-            """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(size as? Int, 1_600_003)
-        for _ in 0..<300 where log.entries.filter({ $0.preview != nil }).count < 103 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let large = try XCTUnwrap(log.entries.first { $0.url.path == "/large" }, log.notice ?? "")
-        XCTAssertEqual(large.payload?.utf8.count, 3_200_003)
-        XCTAssertEqual(large.preview?.utf8.count, 3_200_003)
-        XCTAssertTrue(large.preview?.hasSuffix("end") == true)
-        let bytes = try XCTUnwrap(log.entries.first { $0.url.path == "/bytes" })
-        XCTAssertEqual(bytes.bodyData(response: false), Data([0, 255, 1]))
-        XCTAssertEqual(bytes.bodyData(response: true), Data([0, 255, 1]))
-        let form = try XCTUnwrap(log.entries.first { $0.url.path == "/form" })
-        XCTAssertTrue(form.payload?.contains("test value") == true)
-        XCTAssertTrue(form.requestHeaders["content-type"]?.contains("boundary=") == true)
-        XCTAssertEqual(log.entries.filter { $0.url.path == "/burst" && $0.preview == "ok" }.count, 100)
-    }
-}
-
-extension DeveloperTests {
     @MainActor
     func testDoubleCommandKOverridesPageShortcut() async throws {
         let model = WorkspaceController(session: Session())
@@ -450,140 +182,6 @@ extension DeveloperTests {
     }
 
     @MainActor
-    func testLiveElementIdentityAndEdits() async throws {
-        let browser = BrowserSession(url: nil)
-        let inspector = ElementInspector(browser)
-        defer { inspector.clear(); browser.close() }
-        let view = browser.webView
-        view.loadHTMLString("""
-            <title>Elements</title><body><script>
-            for (let i=0; i<1001; ++i) document.body.append(document.createElement('p'));
-            </script><p id="last" style="border-top-left-radius: 17px">\(String(repeating: "x", count: 60_000))</p>
-            """, baseURL: nil)
-        for _ in 0..<150 where view.isLoading || view.title != "Elements" {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        func wait(_ condition: () -> Bool, line: UInt = #line) async throws {
-            for _ in 0..<100 {
-                if condition() { return }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTFail(inspector.summary, line: line)
-        }
-        inspector.selector = "p"
-        inspector.refresh()
-        try await wait { inspector.rows.count == 1002 }
-        let last = try XCTUnwrap(inspector.rows.last)
-        inspector.inspect(last.id)
-        try await wait { inspector.markup.count > 60_000 }
-        XCTAssertTrue(inspector.styles.contains("border-top-left-radius: 17px"))
-        _ = try await view.evaluateJavaScript("document.body.prepend(document.createElement('p')); void 0")
-        try await wait { inspector.rows.count == 1003 }
-        XCTAssertEqual(inspector.selection, last.id)
-        inspector.edit(.css)
-        inspector.draft = "color: rgb(1, 2, 3);"
-        inspector.apply()
-        try await wait { inspector.styles.contains("color: rgb(1, 2, 3)") }
-        inspector.edit(.html)
-        inspector.draft = "<p id='updated'>Edited</p>"
-        inspector.apply()
-        try await wait { inspector.markup.contains("Edited") }
-        let changed = try await view.evaluateJavaScript("document.querySelector('#updated').textContent")
-        XCTAssertEqual(changed as? String, "Edited")
-        _ = try await view.evaluateJavaScript("document.querySelector('#updated').textContent = 'New text'")
-        try await wait { inspector.markup.contains("New text") }
-    }
-
-    @MainActor
-    func testDeveloperToolsOnLivePage() async throws {
-        let model = WorkspaceController(session: Session())
-        let controller = WorkspaceWindowController(model: model)
-        let window = try XCTUnwrap(controller.window)
-        window.makeKeyAndOrderFront(nil)
-        model.showSelection()
-        defer {
-            controller.developerPanel?.close()
-            window.orderOut(nil)
-            model.shutdown()
-        }
-        let view = try XCTUnwrap(model.browser?.webView)
-        view.loadHTMLString("<title>Tools</title><script>window.example = 41;</script><p>Hi</p>", baseURL: nil)
-        for _ in 0..<100 where view.isLoading || view.title != "Tools" {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        controller.showDeveloperTools()
-        let tools = try XCTUnwrap(controller.developerPanel)
-        tools.layoutSubtreeIfNeeded()
-        XCTAssertTrue(tools.window === window)
-        for _ in 0..<100 where !tools.text.contains("Tools") { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(tools.text.contains("DOM elements"))
-        controller.showNetwork()
-        XCTAssertTrue(controller.developerPanel === tools)
-        XCTAssertEqual(tools.section, .network)
-        XCTAssertTrue(model.browser?.network === tools.network)
-        tools.layoutSubtreeIfNeeded()
-        let network = try XCTUnwrap(tools.contentView.subviews.first { $0 is NSHostingView<NetworkView> })
-        XCTAssertGreaterThan(network.frame.height, 200)
-        XCTAssertEqual(network.frame.width, tools.contentView.bounds.width)
-        XCTAssertGreaterThan(network.frame.width, 400)
-        tools.show(.elements)
-        tools.elements.selector = "p"
-        tools.elements.refresh()
-        for _ in 0..<100 where tools.elements.markup.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(tools.elements.markup, "<p>Hi</p>")
-        XCTAssertTrue(tools.elements.styles.contains("display: block"))
-        tools.elements.selector = "["
-        tools.elements.refresh()
-        for _ in 0..<100 where !tools.elements.summary.contains("selector") { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(tools.elements.summary.contains("selector"))
-        tools.show(.console)
-        tools.layoutSubtreeIfNeeded()
-        let stack = tools.contentView
-        let row = try XCTUnwrap(stack.arrangedSubviews.last as? NSStackView)
-        let editor = try XCTUnwrap(row.arrangedSubviews.first as? NSTextField)
-        let run = try XCTUnwrap(row.arrangedSubviews.last as? NSButton)
-        XCTAssertGreaterThan(editor.frame.width, 260)
-        let scroll = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? NSScrollView }.first)
-        XCTAssertGreaterThan(scroll.contentSize.height, 120)
-        XCTAssertGreaterThan(scroll.documentView?.frame.width ?? 0, 260)
-        editor.stringValue = "window.example + 1"
-        run.performClick(nil)
-        for _ in 0..<100 where !tools.text.contains("42") { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(tools.text.contains("42"))
-        _ = try await view.evaluateJavaScript("""
-            window.getterCalls = 0;
-            const obj = {nested: {value: 42}, get sideEffect() { getterCalls++; }};
-            obj.self = obj;
-            console.log(obj);
-            console.warn('fixture log', 42);
-            """)
-        for _ in 0..<100 where !tools.text.contains("fixture log") { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(tools.text.contains("[warn] fixture log 42"))
-        XCTAssertTrue(tools.text.contains(#""nested": {"value": 42}"#))
-        XCTAssertTrue(tools.text.contains("[Circular]"))
-        let getterCalls = try await view.evaluateJavaScript("getterCalls")
-        XCTAssertEqual(getterCalls as? Int, 0)
-        let field = try XCTUnwrap(editor.currentEditor() as? NSTextView)
-        field.doCommand(by: #selector(NSResponder.moveUp(_:)))
-        XCTAssertEqual(field.string, "window.example + 1")
-        view.loadHTMLString("<title>Next</title><script>console.info('early next')</script>", baseURL: nil)
-        for _ in 0..<100 where view.isLoading || view.title != "Next" { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(tools.window === window)
-        for _ in 0..<100 where !tools.text.contains("early next") { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(tools.text.contains("fixture log"))
-        XCTAssertTrue(tools.text.contains("[info] early next"))
-        XCTAssertEqual(editor.stringValue, "window.example + 1")
-        XCTAssertTrue(tools.elements.rows.isEmpty)
-        let previous = try XCTUnwrap(model.browser)
-        model.newBrowser()
-        XCTAssertNil(tools.window)
-        XCTAssertNil(previous.network)
-        XCTAssertNil(controller.developerPanel)
-    }
-}
-
-extension DeveloperTests {
-    @MainActor
     func testDeveloperDockLayoutAndControls() throws {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)
@@ -633,77 +231,212 @@ extension DeveloperTests {
         close.performClick(nil)
         XCTAssertNil(controller.developerPanel)
         XCTAssertNil(tools.window)
-        XCTAssertNil(model.browser?.network)
+        XCTAssertFalse(model.browser?.webView.hasDevTools == true)
         XCTAssertEqual(workspace.canvas.frame.minY, original.minY)
         XCTAssertTrue(divider.isHidden)
     }
+}
+
+extension DeveloperTests {
+    @MainActor
+    private func press(_ code: CGKeyCode, _ flags: CGEventFlags) throws {
+        // Let AppKit derive the shifted characters, as on a physical keypress.
+        let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+        event.flags = flags
+        let menu = try XCTUnwrap(NSApp.mainMenu)
+        XCTAssertTrue(menu.performKeyEquivalent(with: try XCTUnwrap(NSEvent(cgEvent: event))))
+    }
 
     @MainActor
-    func testMinimizedDeveloperToolsKeepCapturing() async throws {
-        let (page, port) = try await startServer()
-        defer { page.cancel() }
+    func testDevToolsInNativeFullScreen() async throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let previous = NSApp.mainMenu
+        NSApp.mainMenu = controller.makeMenu()
+        defer {
+            controller.developerPanel?.close()
+            window.orderOut(nil)
+            model.shutdown()
+            NSApp.mainMenu = previous
+        }
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+
+        // Maximizing the workspace doesn't exercise AppKit's full-screen Space.
+        let entered = expectation(forNotification: NSWindow.didEnterFullScreenNotification, object: window)
+        window.toggleFullScreen(nil)
+        let entry = await XCTWaiter.fulfillment(of: [entered], timeout: 8)
+        XCTAssertEqual(entry, .completed)
+        XCTAssertTrue(window.styleMask.contains(.fullScreen))
+
+        try press(34, [.maskAlternate, .maskCommand]) // ⌥⌘I
+        let tools = try XCTUnwrap(controller.developerPanel)
+        let child = try XCTUnwrap(tools.inspector)
+        let content = tools.contentView
+        func checkDock(line: UInt = #line) {
+            XCTAssertTrue(child.parent === window, line: line)
+            XCTAssertTrue(child.isVisible, line: line)
+            XCTAssertEqual(child.isOnActiveSpace, window.isOnActiveSpace, line: line)
+            XCTAssertFalse(child.styleMask.contains(.titled), line: line)
+            XCTAssertEqual(child.frame, window.convertToScreen(content.convert(content.bounds, to: nil)), line: line)
+        }
+        checkDock()
+        tools.minimize()
+        tools.reveal()
+        checkDock()
+
+        // The inspector now has focus. The shortcut must still exit the workspace.
+        let exited = expectation(forNotification: NSWindow.didExitFullScreenNotification, object: window)
+        try press(3, [.maskControl, .maskCommand]) // ⌃⌘F
+        let exit = await XCTWaiter.fulfillment(of: [exited], timeout: 8)
+        XCTAssertEqual(exit, .completed)
+        XCTAssertFalse(window.styleMask.contains(.fullScreen))
+        checkDock()
+    }
+
+    @MainActor
+    func testDevToolsShortcutsAndSplitTargets() async throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let previous = NSApp.mainMenu
+        NSApp.mainMenu = controller.makeMenu()
+        defer { NSApp.mainMenu = previous }
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { controller.developerPanel?.close(); window.orderOut(nil); model.shutdown() }
+        let left = try XCTUnwrap(model.browser?.webView)
+        let leftID = try XCTUnwrap(model.session.tab?.focus)
+        model.split(.right, browser: true)
+        let right = try XCTUnwrap(model.browser?.webView)
+        try press(38, [.maskShift, .maskCommand]) // ⇧⌘J
+        let first = try XCTUnwrap(controller.developerPanel)
+        let child = try XCTUnwrap(first.inspector)
+        XCTAssertTrue(right.hasDevTools)
+        XCTAssertFalse(left.hasDevTools)
+        first.minimize()
+        try press(14, [.maskShift, .maskCommand]) // ⇧⌘E
+        XCTAssertEqual(first.mode, .docked)
+        XCTAssertTrue(first.inspector === child)
+        window.setContentSize(NSSize(width: 940, height: 610))
+        controller.workspace.layoutSubtreeIfNeeded()
+        XCTAssertEqual(child.frame, window.convertToScreen(first.contentView.convert(first.contentView.bounds, to: nil)))
+        model.focus(leftID)
+        XCTAssertFalse(right.hasDevTools)
+        XCTAssertFalse(child.isVisible)
+        XCTAssertNil(controller.developerPanel)
+        try press(34, [.maskAlternate, .maskCommand]) // ⌥⌘I
+        XCTAssertTrue(left.hasDevTools)
+        XCTAssertFalse(right.hasDevTools)
+        let second = try XCTUnwrap(controller.developerPanel)
+        XCTAssertFalse(first === second)
+        // Simulate Chromium closing its own frontend, not the dock button.
+        left.closeDevTools()
+        for _ in 0..<150 where controller.developerPanel != nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(controller.developerPanel)
+        XCTAssertNil(second.inspector)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(left.hasBrowser && right.hasBrowser)
+    }
+
+    @MainActor
+    func testDockedChromiumDevTools() async throws {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)
         let window = try XCTUnwrap(controller.window)
         window.makeKeyAndOrderFront(nil)
         model.showSelection()
         defer { controller.developerPanel?.close(); window.orderOut(nil); model.shutdown() }
-        let browser = try XCTUnwrap(model.browser)
-        let view = browser.webView
-        controller.showDeveloperTools()
-        let tools = try XCTUnwrap(controller.developerPanel)
-        let docked = tools.frame
-        tools.show(.console)
-        let minimize = try XCTUnwrap(tools.subviews.compactMap { $0 as? NSButton }
-            .first { $0.toolTip == "Minimize Developer Tools" })
-        minimize.performClick(nil)
-        XCTAssertEqual(tools.mode, .minimized)
-        XCTAssertEqual(tools.frame.height, DeveloperTools.barHeight)
-        XCTAssertTrue(tools.contentView.isHidden)
-        XCTAssertFalse(controller.workspace.canvas.isHidden)
-        XCTAssertTrue(tools.network.recording)
-        browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/early")))
-        for _ in 0..<150 where view.title != "Early" { try await Task.sleep(for: .milliseconds(20)) }
-        _ = try await view.callAsyncJavaScript("""
-            console.log('while minimized');
-            await fetch('/api?minimized=yes', {method:'POST', body:'background'});
-            return true;
-            """, arguments: [:], in: nil, contentWorld: .page)
-        for _ in 0..<150 where !tools.network.entries.contains(where: { $0.url.path == "/api" && $0.preview != nil }) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let entry = try XCTUnwrap(tools.network.entries.first { $0.url.path == "/api" })
-        XCTAssertEqual(entry.payload, "background")
-        XCTAssertEqual(entry.preview, #"{"result":42}"#)
-        for _ in 0..<100 where !tools.network.entries.contains(where: { $0.url.path == "/startup" }) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertTrue(tools.network.entries.contains { $0.url.path == "/startup" })
-        XCTAssertEqual(tools.mode, .minimized)
-        // The restored dock retains its height but follows the current window width.
-        window.setContentSize(NSSize(width: window.contentMinSize.width, height: controller.workspace.bounds.height))
-        controller.showDeveloperTools()
-        XCTAssertTrue(controller.developerPanel === tools)
-        XCTAssertEqual(tools.section, .console)
-        XCTAssertEqual(tools.frame.height, docked.height)
-        XCTAssertEqual(tools.frame.minY, docked.minY)
-        XCTAssertEqual(tools.frame.width, controller.workspace.canvas.frame.width)
-        XCTAssertEqual(tools.frame.minX, controller.workspace.canvas.frame.minX)
-        for _ in 0..<100 where !tools.text.contains("while minimized") { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(tools.text.contains("while minimized"))
-        tools.minimize()
-        let focused = try XCTUnwrap(window.firstResponder as? NSView)
-        XCTAssertTrue(focused === view || focused.isDescendant(of: view))
+        let page = try XCTUnwrap(model.browser?.webView)
+        page.loadHTMLString("<title>Inspected</title><p>Inspector fixture</p>", baseURL: nil)
+        for _ in 0..<150 where page.title != "Inspected" { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(page.title, "Inspected")
+        _ = try await page.evaluateJavaScript("window.savedFetch = fetch; window.savedLog = console.log; void 0")
         controller.showNetwork()
-        XCTAssertTrue(window.firstResponder === focused)
-        XCTAssertEqual(tools.mode, .docked)
-        XCTAssertEqual(tools.section, .network)
-        XCTAssertTrue(tools.network.entries.contains { $0.id == entry.id })
+        let tools = try XCTUnwrap(controller.developerPanel)
+        let child = try XCTUnwrap(tools.inspector)
+        let frontend = tools.contentView
+        func checkDock(line: UInt = #line) {
+            XCTAssertTrue(child.parent === window, line: line)
+            XCTAssertTrue(child.isVisible, line: line)
+            XCTAssertFalse(child.styleMask.contains(.titled), line: line)
+            XCTAssertEqual(child.frame, window.convertToScreen(frontend.convert(frontend.bounds, to: nil)), line: line)
+            XCTAssertEqual(child.contentView?.bounds.size, frontend.bounds.size, line: line)
+            XCTAssertTrue(page.hasDevTools, line: line)
+        }
+        checkDock()
+        let selected = """
+        (() => {
+          const roots = [document];
+          for (const root of roots) for (const element of root.querySelectorAll('*')) {
+            if (element.shadowRoot) roots.push(element.shadowRoot);
+            if (element.id === 'tab-network' && element.getAttribute('aria-selected') === 'true') return true;
+          }
+          return false;
+        })()
+        """
+        for _ in 0..<160 {
+            if (try? await frontend.evaluateJavaScript(selected)) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let network = try await frontend.evaluateJavaScript(selected)
+        XCTAssertEqual(network as? Bool, true, "Network should be selected even on first open")
+        let scheme = try await frontend.evaluateJavaScript("location.protocol")
+        XCTAssertEqual(scheme as? String, "devtools:")
+        let pageUnmodified = try await page.evaluateJavaScript("fetch === savedFetch && console.log === savedLog")
+        XCTAssertEqual(pageUnmodified as? Bool, true)
+        checkDock()
+        tools.maximize()
+        checkDock()
+        tools.maximize()
+        checkDock()
         tools.minimize()
-        model.newBrowser()
-        XCTAssertNil(browser.network)
+        XCTAssertTrue(frontend.isHidden)
+        XCTAssertFalse(child.isVisible)
+        XCTAssertTrue(page.hasDevTools)
+        let (server, port) = try await startServer()
+        defer { server.cancel() }
+        model.browser?.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/early")))
+        for _ in 0..<150 where page.title != "Early" { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(page.title, "Early")
+        XCTAssertTrue(controller.developerPanel === tools)
+        XCTAssertFalse(child.isVisible)
+        controller.showDeveloperTools()
+        checkDock()
+        XCTAssertEqual(tools.mode, .docked)
+        XCTAssertTrue(tools.inspector === child)
+        // Read the bundled DevTools network model, not the inspected page’s
+        // performance entries. The inline fetch happened while hidden.
+        let recorded = try await frontend.evaluateJavaScript("""
+            (async () => {
+                const logs = await import('./models/logs/logs.js');
+                const log = logs.NetworkLog.NetworkLog.instance();
+                for (let attempt = 0; attempt < 100; ++attempt) {
+                    if (log.requests().some(r => r.url() === 'http://127.0.0.1:\(port)/startup')) return true;
+                    await new Promise(resolve => setTimeout(resolve, 25));
+                }
+                return false;
+            })()
+            """)
+        XCTAssertEqual(recorded as? Bool, true)
+        let resized = try XCTUnwrap(controller.workspace.subviews.compactMap { $0 as? ResizeHandle }.first { !$0.sideBySide })
+        XCTAssertTrue(resized.accessibilityPerformDecrement())
+        checkDock()
+        controller.toggleInspection()
         XCTAssertNil(controller.developerPanel)
-        XCTAssertFalse(tools.network.recording)
-        XCTAssertTrue(tools.network.entries.isEmpty)
+        XCTAssertFalse(child.isVisible)
+        XCTAssertNil(child.parent)
+        XCTAssertFalse(page.hasDevTools)
+        XCTAssertTrue(window.isVisible)
+        controller.toggleInspection()
+        let second = try XCTUnwrap(controller.developerPanel)
+        for _ in 0..<150 where second.inspector == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(second.inspector)
+        XCTAssertTrue(page.hasDevTools)
+        model.newBrowser()
+        XCTAssertFalse(page.hasDevTools)
+        XCTAssertNil(second.inspector)
+        XCTAssertNil(controller.developerPanel)
     }
 }

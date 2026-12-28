@@ -41,7 +41,7 @@ struct Session: Codable, Equatable, Sendable {
     var selectedWorkspace: UUID
     var sidebarHidden = false
     var sidebarWidth = 230.0
-    // Optional so Phase 1 snapshots keep their default WebKit cookie jar.
+    // Optional so Phase 1 snapshots keep their original default profile.
     var savedProfiles: [BrowserProfile]?
     var closedTabs: [ClosedTab]?
     // Pane UUID strings keep the JSON object sortable for distinct checkpoints.

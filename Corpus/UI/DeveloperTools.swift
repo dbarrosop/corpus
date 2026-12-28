@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
-import WebKit
 
-/// Bound to one live browser pane, never to the profile's shared script controller.
+/// Bound to one live Chromium pane, independent of other tabs in the same profile.
 final class DeveloperTools: NSView, NSTextFieldDelegate {
     enum Mode { case docked, minimized, maximized }
     static let barHeight: CGFloat = 36
@@ -285,14 +284,15 @@ final class DeveloperTools: NSView, NSTextFieldDelegate {
             guard let self, self.request == token else { return }
             let value: String
             switch result {
-            case .success(let object):
+            case .success(nil): value = "undefined"
+            case .success(let object?):
                 if let string = object as? String { value = string }
                 else if JSONSerialization.isValidJSONObject(object),
                         let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) {
                     value = String(decoding: data, as: UTF8.self)
                 } else { value = String(describing: object) }
             case .failure(let error):
-                value = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+                value = error.localizedDescription
             }
             if console {
                 self.run.isEnabled = true

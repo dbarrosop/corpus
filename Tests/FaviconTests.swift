@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 import XCTest
 @testable import Corpus
 
@@ -49,10 +48,11 @@ final class FaviconTests: XCTestCase {
         for isPrivate in [false, true] {
             let favicons = Favicons(directory: directory.appendingPathComponent(isPrivate ? "private" : "standard"))
             let page = try XCTUnwrap(URL(string: isPrivate ? "https://private.test/" : "https://standard.test/"))
-            let view = WKWebView()
+            let browser = BrowserSession(url: nil, context: BrowserContext(isPrivate ? .ephemeral : .standard))
+            defer { browser.close() }
+            let view = browser.webView
             let loaded = expectation(description: "load")
-            let delegate = Loaded { loaded.fulfill() }
-            view.navigationDelegate = delegate
+            browser.onVisit = { _ in loaded.fulfill() }
             view.loadHTMLString(html, baseURL: page)
             await fulfillment(of: [loaded], timeout: 10)
             favicons.refresh(from: view, isPrivate: isPrivate)
@@ -69,10 +69,4 @@ final class FaviconTests: XCTestCase {
             }
         }
     }
-}
-
-private final class Loaded: NSObject, WKNavigationDelegate {
-    let done: () -> Void
-    init(_ done: @escaping () -> Void) { self.done = done }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done() }
 }

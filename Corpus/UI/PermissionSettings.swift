@@ -108,7 +108,7 @@ struct DeveloperToolsTip: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "hammer").foregroundStyle(.secondary)
-            Text("Turn on Corpus in Developer Tools to run blocked builds.")
+            Text("Turn on CorpusLab in Developer Tools to run blocked builds.")
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Open Settings…") { finish(true) }
                 .accessibilityLabel("Open Developer Tools in System Settings")
@@ -168,14 +168,14 @@ struct PermissionSettings: View {
             }
             if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
             if permission == .developerTools, status == .inactive {
-                Text("Turn on Corpus in System Settings. If it’s already on, remove the old entry, add this copy of Corpus and reopen it.")
+                Text("Turn on CorpusLab in System Settings. If it’s already on, remove the old entry, add this copy of CorpusLab and reopen it.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Show This Copy in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
                 }
                 .controlSize(.small)
             } else if setup {
-                Text("In System Settings, turn on Corpus under Developer Tools.")
+                Text("In System Settings, turn on CorpusLab under Developer Tools.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if failed == permission {

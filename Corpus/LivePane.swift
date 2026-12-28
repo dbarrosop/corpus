@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 /// Owned by pane ID, not by the transient split view hierarchy.
 @MainActor

@@ -24,13 +24,13 @@ final class WebFile {
     static func saveExport(_ data: Data, to destination: URL) throws {
         let file = try WebFile(destination: destination)
         try data.write(to: file.stagingURL, options: .withoutOverwriting)
-        // The export save panel confirms replacements, unlike WKDownload.
+        // The export save panel confirms replacements, unlike downloads.
         try file.publish(replacing: true)
     }
 
     private func publish(replacing: Bool) throws {
         var file = stagingURL
-        // Preserve any quarantine metadata WebKit already attached. Don't
+        // Preserve any quarantine metadata Chromium already attached. Don't
         // add request URLs or other browsing data to the system record.
         if try file.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties == nil {
             var values = URLResourceValues()

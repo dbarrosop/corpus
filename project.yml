@@ -16,12 +16,16 @@ settings:
     GENERATE_INFOPLIST_FILE: YES
     ENABLE_APP_SANDBOX: NO
 targets:
-  Corpus:
+  CorpusLab:
     platform: macOS
     type: application
     sources:
       - Corpus
       - Shared
+      - path: Chromium/Bridge.mm
+        compilerFlags: -DCEF_USE_SANDBOX -DNDEBUG -fno-rtti -fno-exceptions
+      - path: Chromium/Bridge.h
+        buildPhase: none
       - path: Inspector/NetworkProbe.js
         buildPhase: resources
       - path: .build/ghostty-src/zig-out/share/ghostty
@@ -34,11 +38,17 @@ targets:
       - package: GRDB
       - framework: .build/ghostty-src/macos/GhosttyKit.xcframework
         embed: false
+      - framework: .build/cef/wrapper/libcef_dll_wrapper/libcef_dll_wrapper.a
+        embed: false
       - sdk: Carbon.framework
+      - sdk: IOSurface.framework
       - sdk: Metal.framework
       - sdk: QuartzCore.framework
       - sdk: libc++.tbd
     postBuildScripts:
+      - name: Embed CEF and browser resources
+        basedOnDependencyAnalysis: false
+        script: '"$SRCROOT/Chromium/embed.sh"'
       - name: Refresh app icon when compiled assets change
         basedOnDependencyAnalysis: false
         script: |
@@ -52,7 +62,15 @@ targets:
           fi
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.corpus.browser
+        PRODUCT_BUNDLE_IDENTIFIER: dev.corpus.chromium
+        PRODUCT_MODULE_NAME: Corpus
+        SWIFT_OBJC_BRIDGING_HEADER: Chromium/Bridge.h
+        HEADER_SEARCH_PATHS: '$(inherited) "$(SRCROOT)/.build/cef/dist"'
+        LIBRARY_SEARCH_PATHS: '$(inherited) "$(SRCROOT)/.build/cef/wrapper/libcef_dll_wrapper"'
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        CLANG_ENABLE_OBJC_ARC: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        PROTON_PASS: '1'
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         INFOPLIST_KEY_NSHumanReadableCopyright: Corpus
@@ -73,17 +91,23 @@ targets:
     type: bundle.unit-test
     sources: [Tests]
     dependencies:
-      - target: Corpus
+      - target: CorpusLab
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.corpus.browser.tests
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Corpus.app/Contents/MacOS/Corpus
+        PRODUCT_BUNDLE_IDENTIFIER: dev.corpus.chromium.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/CorpusLab.app/Contents/MacOS/CorpusLab
         BUNDLE_LOADER: $(TEST_HOST)
 schemes:
-  Corpus:
+  CorpusLab:
     build:
       targets:
-        Corpus: all
+        CorpusLab: all
         CorpusCLI: all
+    run:
+      executable: CorpusLab
     test:
+      macroExpansion: CorpusLab
+      environmentVariables:
+        CORPUS_TESTING: '1'
+        CORPUS_TEST_PARENT: '$(CORPUS_TEST_PARENT)'
       targets: [CorpusTests]

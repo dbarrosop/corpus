@@ -27,14 +27,28 @@ final class SessionStore: Sendable {
     private let writer = DispatchQueue(label: "dev.corpus.session", qos: .utility)
 
     static func open() throws -> SessionStore {
-        let folder = URL.applicationSupportDirectory.appendingPathComponent("Corpus", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return try SessionStore(file: folder.appendingPathComponent("session.sqlite"))
+        try SessionStore(file: sessionFile())
     }
 
-    init(file: URL) throws {
-        database = try DatabaseQueue(path: file.path)
-        try database.write { db in
+    static func sessionFile() throws -> URL {
+        let folder = URL.applicationSupportDirectory.appendingPathComponent("Corpus", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("session.sqlite")
+    }
+
+    init(file: URL, exclusive: Bool = false) throws {
+        var configuration = Configuration()
+        if exclusive {
+            configuration.prepareDatabase { db in
+                guard try String.fetchOne(db, sql: "PRAGMA locking_mode=EXCLUSIVE") == "exclusive" else {
+                    throw WorkspaceError("Could not lock the shared Corpus session.")
+                }
+            }
+        }
+        database = try DatabaseQueue(path: file.path, configuration: configuration)
+        // Acquire the lock even when the schema needs no writes. Exclusive
+        // locking mode keeps it across commits until this connection closes.
+        try database.inTransaction(exclusive ? .exclusive : .immediate) { db in
             try db.execute(sql: """
                 CREATE TABLE IF NOT EXISTS session (id INTEGER PRIMARY KEY, snapshot BLOB NOT NULL);
                 CREATE TABLE IF NOT EXISTS running (id INTEGER PRIMARY KEY);
@@ -47,6 +61,7 @@ final class SessionStore: Sendable {
             if try !db.columns(in: "browserLink").contains(where: { $0.name == "visits" }) {
                 try db.execute(sql: "ALTER TABLE browserLink ADD COLUMN visits INTEGER NOT NULL DEFAULT 1")
             }
+            return .commit
         }
     }
 

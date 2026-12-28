@@ -1,4 +1,3 @@
-import WebKit
 import XCTest
 @testable import Corpus
 
@@ -12,28 +11,39 @@ final class BrowserStoreTests: XCTestCase {
         model.createProfile("Project")
         let project = model.profile
         let browser = try XCTUnwrap(model.browser)
-        XCTAssertEqual(browser.webView.configuration.websiteDataStore.identifier, project.id)
-        let cookies = browser.context.store.httpCookieStore
-        let cookie = try XCTUnwrap(HTTPCookie(properties: [
-            .name: "corpus-test", .value: "local", .domain: "corpus.example", .path: "/"
-        ]))
-        await cookies.setCookie(cookie)
+        XCTAssertTrue(browser.context.store.isPersistent)
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let site = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/storage"))
+        func visit(_ session: BrowserSession) async throws -> String {
+            session.load(site)
+            for _ in 0..<150 where !session.finishedGET { try await Task.sleep(for: .milliseconds(20)) }
+            let value = try await session.webView.evaluateJavaScript("document.cookie + ':' + (localStorage.shared || '')")
+            return try XCTUnwrap(value as? String)
+        }
+        let first = try await visit(browser)
+        XCTAssertEqual(first, ":")
+        try await browser.webView.evaluateJavaScript("document.cookie = 'corpus=local'; localStorage.shared = 'page';")
         model.addWorkspace("Second project window")
         let shared = try XCTUnwrap(model.browser)
-        let sharedCookies = await shared.context.store.httpCookieStore.allCookies()
-        XCTAssertTrue(sharedCookies.contains { $0.name == "corpus-test" })
+        let saved = try await visit(shared)
+        XCTAssertEqual(saved, "corpus=local:page")
+        let standard = BrowserSession(url: nil)
+        defer { standard.close() }
+        let other = try await visit(standard)
+        XCTAssertEqual(other, ":")
         XCTAssertTrue(browser.context === shared.context)
+        model.library.clearHistory(in: project)
         let address = try XCTUnwrap(URL(string: "https://example.com/doc?token=sensitive#secret"))
         model.library.add(address, kind: .bookmark, in: project, label: "Documentation")
         model.library.add(address, kind: .history, in: project)
         model.library.add(address, kind: .history, in: .standard)
         model.library.clearHistory(in: .standard)
         model.activateProfile(.ephemeral)
-        let temporary = try XCTUnwrap(model.browser).webView.configuration.websiteDataStore
-        XCTAssertFalse(temporary.isPersistent)
-        let isolated = await temporary.httpCookieStore.allCookies()
-        XCTAssertFalse(isolated.contains { $0.name == "corpus-test" })
-        await cookies.deleteCookie(cookie)
+        let temporary = try XCTUnwrap(model.browser)
+        XCTAssertFalse(temporary.context.store.isPersistent)
+        let isolated = try await visit(temporary)
+        XCTAssertEqual(isolated, ":")
         model.library.add(address, kind: .history, in: model.profile)
         XCTAssertTrue(model.library.entries(.history, in: .ephemeral).isEmpty)
         model.renameWorkspace(model.session.selectedWorkspace, name: "Do not save")

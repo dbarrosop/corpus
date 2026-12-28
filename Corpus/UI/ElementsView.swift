@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 
 /// The isolated world owns the node references. An element's identity survives
 /// insertions and sorting, and an edit never targets a reused list position.

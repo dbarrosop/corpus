@@ -2,7 +2,6 @@ import AVFoundation
 import CoreLocation
 import ExecutionPolicy
 import SwiftUI
-import WebKit
 import XCTest
 @testable import Corpus
 
@@ -307,7 +306,7 @@ extension SettingsTests {
         XCTAssertTrue(popup.isPopup)
         try await waitForPage(popup.webView, url: page.deletingLastPathComponent().appendingPathComponent("popup"))
         XCTAssertFalse(popup.adaptiveDarkMode.isEnabled)
-        XCTAssertFalse(popup.webView.configuration.preferences === view.configuration.preferences)
+        XCTAssertFalse(popup.adaptiveDarkMode === browser.adaptiveDarkMode)
         model.cycle(-1)
         XCTAssertTrue(model.browser === browser)
         XCTAssertTrue(moon.isEnabled)
@@ -322,7 +321,7 @@ extension SettingsTests {
     }
 
     @MainActor
-    private func waitForPage(_ view: WKWebView, url: URL) async throws {
+    private func waitForPage(_ view: BrowserView, url: URL) async throws {
         for _ in 0..<150 {
             if view.url == url, !view.isLoading, view.title == "Local page" { return }
             try await Task.sleep(for: .milliseconds(20))
@@ -332,7 +331,7 @@ extension SettingsTests {
 
     @MainActor
     func testAdaptiveDarkModeRenderingAndAppearance() async throws {
-        guard AdaptiveDarkMode.isSupported else { throw XCTSkip("WebKit lacks Adaptive Dark Mode") }
+        guard AdaptiveDarkMode.isSupported else { throw XCTSkip("Chromium lacks Adaptive Dark Mode") }
         let appearance = NSApp.appearance
         defer { NSApp.appearance = appearance }
         NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -381,7 +380,7 @@ extension SettingsTests {
 
     @MainActor
     func testAdaptiveDarkModePreservesDarkDiffWithoutColorSchemeDeclaration() async throws {
-        guard AdaptiveDarkMode.isSupported else { throw XCTSkip("WebKit lacks Adaptive Dark Mode") }
+        guard AdaptiveDarkMode.isSupported else { throw XCTSkip("Chromium lacks Adaptive Dark Mode") }
         let browser = BrowserSession(url: nil, adaptiveDarkModeEnabled: true)
         let view = browser.webView
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 410),
@@ -415,23 +414,25 @@ extension SettingsTests {
     }
 
     @MainActor
-    private func expectBackground(_ view: WKWebView, dark: Bool, line: UInt = #line) async throws {
+    private func expectBackground(_ view: BrowserView, dark: Bool, line: UInt = #line) async throws {
         try await expectRendering(view, "Expected a \(dark ? "dark" : "light") page background", line: line) { bitmap in
             let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 3 / 4, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
             return color.alphaComponent > 0.9 && (dark ? color.redComponent < 0.4 : color.redComponent > 0.9)
         }
     }
 
-    // WebKit reports the author's CSS colors to JavaScript. Check the actual
+    // Chromium reports the author's CSS colors to JavaScript. Check the actual
     // rendered pixels instead, allowing for asynchronous paint.
     @MainActor
-    private func expectRendering(_ view: WKWebView, _ message: String, line: UInt = #line,
+    private func expectRendering(_ view: BrowserView, _ message: String, line: UInt = #line,
                                  matches: (NSBitmapImageRep) throws -> Bool) async throws {
-        let config = WKSnapshotConfiguration()
-        config.snapshotWidth = 160
         for _ in 0..<40 {
-            let image = try await view.takeSnapshot(configuration: config)
-            let data = try XCTUnwrap(image.tiffRepresentation)
+            let encoded: String? = await withCheckedContinuation { continuation in
+                view.command("Page.captureScreenshot", ["format": "png"]) { reply in
+                    continuation.resume(returning: (try? reply.get())?["data"] as? String)
+                }
+            }
+            let data = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(encoded)))
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
             if try matches(bitmap) { return }
             try await Task.sleep(for: .milliseconds(35))

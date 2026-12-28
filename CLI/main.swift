@@ -22,10 +22,10 @@ func connection() throws -> FileHandle {
     do { return try control.connect() }
     catch let error as POSIXError where error.code == .ECONNREFUSED || error.code == .ENOENT {
         let app = Bundle.main.executableURL!.resolvingSymlinksInPath()
-            .deletingLastPathComponent().appendingPathComponent("Corpus.app")
+            .deletingLastPathComponent().appendingPathComponent("CorpusLab.app")
         let launch = Process()
         launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        launch.arguments = FileManager.default.fileExists(atPath: app.path) ? [app.path] : ["-b", "dev.corpus.browser"]
+        launch.arguments = FileManager.default.fileExists(atPath: app.path) ? [app.path] : ["-b", "dev.corpus.chromium"]
         try launch.run()
         launch.waitUntilExit()
         guard launch.terminationStatus == 0 else { throw POSIXError(.ENOENT) }

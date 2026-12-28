@@ -1,20 +1,48 @@
-import WebKit
+import Foundation
+
+/// CDP applies a document-start script to every frame. Keep the probes in
+/// the inspected top page, and remove only the registration we created.
+@MainActor
+final class DeveloperScript {
+    private weak var view: BrowserView?
+    private var identifier: String?
+
+    init(in view: BrowserView, key: String, body: String, onFailure: @escaping @MainActor () -> Void) {
+        self.view = view
+        let source = "if (window === window.top) { (key => {\n\(body)\n})('\(key)'); }"
+        view.registerDocumentScript(source) { [weak self, weak view] result in
+            guard let identifier = (try? result.get())?["identifier"] as? String else {
+                if self?.view != nil { onFailure() }
+                return
+            }
+            // Pause or close can race the registration reply.
+            if let self, self.view != nil { self.identifier = identifier }
+            else { view?.command("Page.removeScriptToEvaluateOnNewDocument", ["identifier": identifier]) }
+        }
+    }
+
+    func remove() {
+        if let identifier {
+            view?.command("Page.removeScriptToEvaluateOnNewDocument", ["identifier": identifier])
+        }
+        view = nil
+    }
+}
 
 /// Installed only in the inspected pane, independently of Network's Pause.
 @MainActor
 final class ConsoleCapture {
-    private weak var view: WKWebView?
+    private weak var view: BrowserView?
     private var worker: Task<Void, Never>?
     private let key = UUID().uuidString
-    private var script: WKUserScript?
+    private var script: DeveloperScript?
     private var revision = 0
 
-    func start(on view: WKWebView, receive: @escaping @MainActor (String) -> Void) {
+    func start(on view: BrowserView, receive: @escaping @MainActor (String) -> Void) {
         self.view = view
-        let source = "(key => {\n\(Self.install)\n})('\(key)')"
-        let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        view.configuration.userContentController.addUserScript(script)
-        self.script = script
+        script = DeveloperScript(in: view, key: key, body: Self.install) {
+            receive("[warning] Could not capture console messages at document start.\n")
+        }
         attach()
         worker = Task { [weak self, weak view, key] in
             while !Task.isCancelled {
@@ -42,7 +70,7 @@ final class ConsoleCapture {
         revision += 1
         worker?.cancel()
         worker = nil
-        if let script { view?.configuration.userContentController.removeScript(script) }
+        script?.remove()
         view?.callAsyncJavaScript("window[key]?.close()", arguments: ["key": key], in: nil, in: .page, completionHandler: nil)
         script = nil
         view = nil

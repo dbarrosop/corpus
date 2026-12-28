@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, ChromiumDelegate {
     private var main: WorkspaceWindowController?
     private var control: ControlServer?
     private var pendingLinks: [URL] = []
@@ -20,10 +20,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         application.activate()
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        // Hosted tests construct independent workspaces and never touch the user's session.
-        guard NSClassFromString("XCTestCase") == nil else { return }
-        let settings = AppSettings(defaults: .standard)
+    private var quitting = false
+
+    func launch() {
+        guard !quitting, main == nil else { return }
+        let settings = AppSettings(defaults: AppSettings.sharedDefaults, developerToolsDefaults: .standard)
         settings.onAppearanceChange = { [weak settings] in
             NSApp.appearance = switch settings?.appearance {
             case .light: NSAppearance(named: .aqua)
@@ -34,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.onAppearanceChange?()
         var model: WorkspaceController
         do {
-            let store = try SessionStore.open()
+            let store = try SessionStore.openShared()
             let startup = try store.begin()
             var session = startup.session
             if startup.needsRecovery {
@@ -62,9 +63,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try model.library.load()
         } catch {
             let alert = NSAlert(error: error)
-            alert.messageText = "Session unavailable. Changes will not be saved."
+            alert.messageText = "Cannot open the shared Corpus session"
             alert.runModal()
-            model = WorkspaceController(session: Session(), settings: settings)
+            requestQuit()
+            return
         }
         let controller = WorkspaceWindowController(model: model)
         controller.start()
@@ -101,13 +103,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { main != nil }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        main?.shouldTerminate() == false ? .terminateCancel : .terminateNow
-    }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    func requestQuit() {
+        guard !quitting, main?.shouldTerminate() != false else { return }
+        quitting = true
         control = nil
+        main?.window?.orderOut(nil)
+        main?.developerPanel?.close()
         main?.model.shutdown()
+        main = nil
         GhosttyRuntime.shared.stop()
+        ChromiumQuit()
     }
 }

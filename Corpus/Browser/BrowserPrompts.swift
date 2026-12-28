@@ -1,29 +1,48 @@
 import AppKit
-import WebKit
+import AVFoundation
+import CoreLocation
+import UniformTypeIdentifiers
 
 @MainActor
-enum BrowserPrompts {
+final class BrowserPrompts {
+    private weak var session: BrowserSession?
+    private weak var sheet: NSWindow?
+    private var permission: SitePermission?
+    private var authServer = ""
+    private var attempts = 0
+
+    init(_ session: BrowserSession) { self.session = session }
+
     static func canPrompt(_ window: NSWindow?) -> Bool {
         guard let window else { return false }
-        return window.isVisible && window.attachedSheet == nil
+        return window.isVisible && !window.isMiniaturized && window.attachedSheet == nil
     }
 
-    static func authenticate(_ challenge: URLAuthenticationChallenge, window: NSWindow?) async
-        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        let space = challenge.protectionSpace
-        let method = space.authenticationMethod
-        guard method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest else {
-            // In particular, do not manufacture a credential from serverTrust.
-            return (.performDefaultHandling, nil)
-        }
-        guard let window, canPrompt(window), challenge.previousFailureCount < 3,
-              space.protocol == "https" || isLoopback(space.host) else {
-            return (.cancelAuthenticationChallenge, nil)
-        }
+    private var window: NSWindow? {
+        guard let view = session?.webView, !view.isHiddenOrHasHiddenAncestor,
+              Self.canPrompt(view.window), permission == nil else { return nil }
+        return view.window
+    }
+
+    func reset() {
+        attempts = 0
+        permission?.finish(false)
+        if let sheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
+        sheet = nil
+    }
+
+    func authenticate(_ address: String, host: String, port: Int, reply: @escaping ChromiumAuthReply) {
+        guard let window, let url = URL(string: address), url.isWebAddress,
+              let scheme = url.scheme, let server = url.host,
+              server == host || server == "[\(host)]", (url.port ?? (scheme == "https" ? 443 : 80)) == port,
+              scheme == "https" || Self.isLoopback(host) else { return reply(nil, nil) }
+        let authority = "\(scheme)://\(server):\(port)"
+        if authServer != authority { attempts = 0; authServer = authority }
+        guard attempts < 3 else { return reply(nil, nil) }
         let prompt = NSAlert()
-        prompt.messageText = "Sign in to \(space.protocol ?? "")://\(space.host):\(space.port)"
-        prompt.informativeText = challenge.previousFailureCount == 0
-            ? "This site requires HTTP authentication. Corpus will not save your password."
+        prompt.messageText = "Sign in to \(authority)"
+        prompt.informativeText = attempts == 0
+            ? "This site requires HTTP authentication. CorpusLab will not save your password."
             : "Authentication failed. Check your username and password."
         let user = NSTextField()
         user.placeholderString = "Username"
@@ -40,10 +59,13 @@ enum BrowserPrompts {
         prompt.addButton(withTitle: "Sign In")
         prompt.addButton(withTitle: "Cancel")
         prompt.window.initialFirstResponder = user
-        guard await prompt.beginSheetModal(for: window) == .alertFirstButtonReturn else {
-            return (.cancelAuthenticationChallenge, nil)
+        sheet = prompt.window
+        prompt.beginSheetModal(for: window) { [weak self, weak window] response in
+            guard let self, self.sheet === prompt.window, response == .alertFirstButtonReturn,
+                  let window, self.session?.webView.window === window else { return reply(nil, nil) }
+            self.attempts += 1
+            reply(user.stringValue, password.stringValue)
         }
-        return (.useCredential, URLCredential(user: user.stringValue, password: password.stringValue, persistence: .none))
     }
 
     static func isLoopback(_ host: String) -> Bool {
@@ -54,7 +76,7 @@ enum BrowserPrompts {
         let alert = NSAlert()
         alert.messageText = pages.count == 1 ? "Share this URL with ChatGPT?" : "Share \(pages.count) URLs with ChatGPT?"
         alert.informativeText = "ChatGPT will receive each full address, which may contain private information. "
-            + "Corpus won’t send the page contents."
+            + "CorpusLab won’t send the page contents."
         let scroll = NSTextView.scrollableTextView()
         scroll.frame = NSRect(x: 0, y: 0, width: 380, height: 44 * min(pages.count, 5))
         guard let addresses = scroll.documentView as? NSTextView else { return false }
@@ -67,86 +89,225 @@ enum BrowserPrompts {
         return alert.runModal() == .alertSecondButtonReturn
     }
 
-    static func allowRequest(_ origin: WKSecurityOrigin, frame: WKFrameInfo, in view: WKWebView) -> Bool {
-        guard canPrompt(view.window), frame.isMainFrame, let url = view.url, url.isWebAddress,
-              origin.protocol == url.scheme, origin.host == url.host,
-              origin.protocol == "https" || isLoopback(origin.host) else { return false }
-        let defaultPort = origin.protocol == "https" ? 443 : 80
-        return (url.port ?? defaultPort) == (origin.port == 0 ? defaultPort : origin.port)
+    static func allowRequest(_ origin: URL, in view: BrowserView) -> Bool {
+        guard canPrompt(view.window), !view.isHiddenOrHasHiddenAncestor,
+              let url = view.url, url.isWebAddress, origin.isWebAddress,
+              let host = origin.host, origin.scheme == url.scheme, host == url.host,
+              origin.scheme == "https" || isLoopback(host) else { return false }
+        let defaultPort = origin.scheme == "https" ? 443 : 80
+        return (url.port ?? defaultPort) == (origin.port ?? defaultPort)
     }
 
-    static func scriptDialog(_ message: String, frame: WKFrameInfo) -> NSAlert {
-        let alert = NSAlert()
-        let origin = frame.securityOrigin
-        alert.messageText = origin.host.isEmpty ? "Web page" : "\(origin.protocol)://\(origin.host) says"
-        alert.informativeText = String(message.prefix(2000))
-        alert.addButton(withTitle: "OK")
-        return alert
+    func requestPermission(_ address: String, access: ChromiumPermission, id: UInt64,
+                           reply: @escaping ChromiumPermissionReply) {
+        guard let session, let window, let origin = URL(string: address), let page = session.webView.url else {
+            return reply(false)
+        }
+        let request = SitePermission(session: session, origin: origin, page: page, access: access, id: id) {
+            [weak self] allowed in
+            self?.permission = nil
+            reply(allowed)
+        }
+        guard request.isAllowed, let host = origin.host else { return reply(false) }
+        let prompt = NSAlert()
+        let resource: String
+        switch access {
+        case .camera: resource = "camera"
+        case .microphone: resource = "microphone"
+        case [.camera, .microphone]: resource = "camera and microphone"
+        case .location: resource = "location"
+        default: return reply(false)
+        }
+        let site = origin.port.map { "\(host):\($0)" } ?? host
+        prompt.messageText = "Allow \(site) to access your \(resource)?"
+        prompt.addButton(withTitle: "Don’t Allow")
+        prompt.addButton(withTitle: "Allow")
+        sheet = prompt.window
+        permission = request
+        prompt.beginSheetModal(for: window) { [weak request] response in
+            guard let request else { return }
+            if response == .alertSecondButtonReturn { request.requestSystemAccess() }
+            else { request.finish(false) }
+        }
+    }
+
+    func dismissPermission(_ id: UInt64) {
+        guard let permission, permission.access == .location, permission.id == id else { return }
+        // Chromium has already withdrawn the request, e.g. during navigation.
+        permission.withdraw()
+        self.permission = nil
+        if let sheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
+    }
+
+    func chooseFiles(_ multiple: Bool, directories: Bool, filters: [String], reply: @escaping ChromiumFilesReply) {
+        guard let window, let page = session?.webView.url, page.isWebAddress else { return reply([]) }
+        let panel = NSOpenPanel()
+        // CEF does not identify the requesting frame. Don't attribute an iframe's upload to its parent.
+        panel.message = directories ? "Choose a folder to share with this page" : "Choose files to share with this page"
+        panel.allowsMultipleSelection = multiple
+        panel.canChooseDirectories = directories
+        panel.canChooseFiles = !directories
+        if !directories {
+            panel.allowedContentTypes = filters.compactMap { filter in
+                switch filter {
+                case "image/*": .image
+                case "audio/*": .audio
+                case "video/*": .movie
+                default: filter.hasPrefix(".") ? UTType(filenameExtension: String(filter.dropFirst())) : UTType(mimeType: filter)
+                }
+            }
+        }
+        sheet = panel
+        panel.beginSheetModal(for: window) { [weak self, weak window] response in
+            guard let self, let window, response == .OK, self.sheet === panel,
+                  let view = self.session?.webView, view.window === window, !view.isHiddenOrHasHiddenAncestor,
+                  view.url == page else { return reply([]) }
+            reply(panel.urls.map(\.path))
+        }
+    }
+
+    func scriptDialog(_ kind: ChromiumDialog, origin: String, message: String, initial: String,
+                      reply: @escaping ChromiumDialogReply) {
+        let leaving = kind == .leave || kind == .reload
+        if leaving, let session {
+            let profile = session.context.profile
+            if (session.webView.capturingCamera && !profile.askCamera)
+                || (session.webView.capturingMicrophone && !profile.askMicrophone) {
+                return reply(true, "") // Don't let beforeunload prevent capture revocation.
+            }
+        }
+        guard let window else { return reply(leaving, "") }
+        let prompt = NSAlert()
+        let source = origin.isEmpty ? "Web page" : origin
+        prompt.messageText = leaving ? "\(kind == .reload ? "Reload" : "Leave") \(source)?" : "\(source) says"
+        prompt.informativeText = leaving ? "Changes you made may not be saved." : String(message.prefix(2000))
+        prompt.addButton(withTitle: leaving ? (kind == .reload ? "Reload" : "Leave") : "OK")
+        if kind != .alert { prompt.addButton(withTitle: "Cancel") }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        if kind == .prompt {
+            field.stringValue = initial
+            prompt.accessoryView = field
+            prompt.window.initialFirstResponder = field
+        }
+        sheet = prompt.window
+        prompt.beginSheetModal(for: window) { [weak self] response in
+            let accepted = self?.sheet === prompt.window && response == .alertFirstButtonReturn
+            reply(accepted, accepted ? field.stringValue : "")
+        }
+    }
+}
+
+/// The site, profile and foreground window must still match after both the sheet
+/// and macOS privacy prompts. A closed tab must not hold a CEF callback open.
+@MainActor
+private final class SitePermission: NSObject, @preconcurrency CLLocationManagerDelegate {
+    private weak var session: BrowserSession?
+    private weak var window: NSWindow?
+    private let origin: URL
+    private let page: URL
+    let access: ChromiumPermission
+    let id: UInt64
+    private var reply: ChromiumPermissionReply?
+    private var location: CLLocationManager?
+
+    init(session: BrowserSession, origin: URL, page: URL, access: ChromiumPermission, id: UInt64,
+         reply: @escaping ChromiumPermissionReply) {
+        self.session = session
+        window = session.webView.window
+        self.origin = origin
+        self.page = page
+        self.access = access
+        self.id = id
+        self.reply = reply
+    }
+
+    var isAllowed: Bool {
+        guard reply != nil, let session, let window, window.isKeyWindow, NSApp.isActive,
+              session.webView.window === window, session.webView.url == page,
+              BrowserPrompts.allowRequest(origin, in: session.webView) else { return false }
+        let profile = session.context.profile
+        return (!access.contains(.camera) || profile.askCamera)
+            && (!access.contains(.microphone) || profile.askMicrophone)
+            && (!access.contains(.location) || profile.askLocation)
+    }
+
+    func requestSystemAccess() {
+        Task {
+            guard isAllowed else { return finish(false) }
+            if access == .location {
+                let manager = CLLocationManager()
+                location = manager
+                manager.delegate = self
+                if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
+                else { locationManagerDidChangeAuthorization(manager) }
+                return
+            }
+            if access.contains(.camera) {
+                guard await AVCaptureDevice.requestAccess(for: .video), isAllowed else { return finish(false) }
+            }
+            if access.contains(.microphone) {
+                guard await AVCaptureDevice.requestAccess(for: .audio) else { return finish(false) }
+            }
+            finish(isAllowed)
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard manager.authorizationStatus != .notDetermined else { return }
+        finish(manager.authorizationStatus == .authorizedAlways && isAllowed)
+    }
+
+    func withdraw() {
+        reply = nil
+        location?.delegate = nil
+        location = nil
+    }
+
+    func finish(_ allowed: Bool) {
+        let completion = reply
+        withdraw()
+        completion?(allowed)
     }
 }
 
 extension BrowserSession {
-    func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async
-        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-        await BrowserPrompts.authenticate(challenge, window: webView.window)
-    }
-
-    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
-                 initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
-        guard BrowserPrompts.allowRequest(origin, frame: frame, in: webView) else { return .deny }
-        let settings = context.profile
-        switch type {
-        case .camera: return settings.askCamera ? .prompt : .deny
-        case .microphone: return settings.askMicrophone ? .prompt : .deny
-        case .cameraAndMicrophone: return settings.askCamera && settings.askMicrophone ? .prompt : .deny
-        @unknown default: return .deny
+    func installHandlers() {
+        let prompts = BrowserPrompts(self)
+        webView.authenticate = prompts.authenticate
+        webView.requestPermission = prompts.requestPermission
+        webView.dismissPermission = prompts.dismissPermission
+        webView.chooseFiles = prompts.chooseFiles
+        webView.scriptDialog = prompts.scriptDialog
+        webView.resetDialogs = prompts.reset
+        webView.captureChanged = { [weak self] in
+            guard let self else { return }
+            stopCapture(camera: !context.profile.askCamera, microphone: !context.profile.askMicrophone)
+        }
+        webView.beginDownload = { [weak self] transfer, name in
+            guard let self, webView.window != nil else { return transfer.cancel() }
+            context.downloads.start(transfer, suggestedFilename: name)
+            onDownload?()
         }
     }
 
-    #if compiler(>=6.4)
-    @available(macOS 27, *)
-    func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
-                 initiatedBy frame: WKFrameInfo) async -> WKPermissionDecision {
-        context.profile.askLocation && BrowserPrompts.allowRequest(origin, frame: frame, in: webView) ? .prompt : .deny
-    }
-    #endif
-
-    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
-                 initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
-        guard let window = webView.window, BrowserPrompts.canPrompt(window) else { return nil }
-        let panel = NSOpenPanel()
-        panel.message = "Choose files to share with \(frame.securityOrigin.host)"
-        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        panel.canChooseDirectories = parameters.allowsDirectories
-        panel.canChooseFiles = !parameters.allowsDirectories
-        guard await panel.beginSheetModal(for: window) == .OK else { return nil }
-        return panel.urls
+    func resetHandlers() {
+        appLinks.reset()
+        webView.resetDialogs?()
+        webView.resetDialogs = nil
+        webView.authenticate = nil
+        webView.requestPermission = nil
+        webView.dismissPermission = nil
+        webView.chooseFiles = nil
+        webView.scriptDialog = nil
+        webView.captureChanged = nil
+        webView.beginDownload = nil
     }
 
-    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo) async {
-        guard let window = webView.window, BrowserPrompts.canPrompt(window) else { return }
-        _ = await BrowserPrompts.scriptDialog(message, frame: frame).beginSheetModal(for: window)
-    }
-
-    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo) async -> Bool {
-        guard let window = webView.window, BrowserPrompts.canPrompt(window) else { return false }
-        let prompt = BrowserPrompts.scriptDialog(message, frame: frame)
-        prompt.addButton(withTitle: "Cancel")
-        return await prompt.beginSheetModal(for: window) == .alertFirstButtonReturn
-    }
-
-    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt message: String,
-                 defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
-        guard let window = webView.window, BrowserPrompts.canPrompt(window) else { return nil }
-        let prompt = BrowserPrompts.scriptDialog(message, frame: frame)
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        field.stringValue = defaultText ?? ""
-        prompt.accessoryView = field
-        prompt.window.initialFirstResponder = field
-        prompt.addButton(withTitle: "Cancel")
-        guard await prompt.beginSheetModal(for: window) == .alertFirstButtonReturn else { return nil }
-        return field.stringValue
+    func stopCapture(camera: Bool, microphone: Bool) {
+        // CEF reports device use but has no per-track stop API. Unload the
+        // capturing document only if an active device was disabled.
+        if (camera && webView.capturingCamera) || (microphone && webView.capturingMicrophone) {
+            webView.reload()
+        }
     }
 }

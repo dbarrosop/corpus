@@ -30,7 +30,7 @@ enum Address {
         return search.url
     }
 
-    // WebKit can canonicalize an origin during navigation. Keep the rest of
+    // Chromium can canonicalize an origin during navigation. Keep the rest of
     // the URL intact: queries, fragments and non-root trailing slashes matter.
     static func linkKey(_ url: URL) -> URL {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return url }

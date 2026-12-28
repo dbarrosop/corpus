@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 
 enum LibrarySection: String, CaseIterable {
     case bookmarks = "Bookmarks", history = "History", downloads = "Downloads", profiles = "Profiles"
@@ -129,7 +128,6 @@ struct ProfileSettings: View {
     @State private var domains: String
     @State private var saving = false
     @State private var status = ""
-    @State private var clearData = false
 
     init(model: WorkspaceController, profile: BrowserProfile) {
         self.model = model
@@ -158,29 +156,19 @@ struct ProfileSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if draft.isPrivate {
-                Text("Close every tab in Private to discard this temporary WebKit store. Downloads saved to disk remain.")
+                Text("Close every tab in Private to discard this temporary Chromium store. Downloads saved to disk remain.")
             } else {
                 Section("Website permissions") {
                     Toggle("Ask for camera access", isOn: $draft.askCamera)
                     Toggle("Ask for microphone access", isOn: $draft.askMicrophone)
-                    #if compiler(>=6.4)
-                    if #available(macOS 27, *) {
-                        Toggle("Ask for location access", isOn: $draft.askLocation)
-                    }
-                    #endif
-                    Text("Off blocks requests. When enabled, WebKit and macOS handle consent.")
+                    Toggle("Ask for location access", isOn: $draft.askLocation)
+                    Text("Off blocks requests. When enabled, CorpusLab and macOS ask for consent.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Clear Website Data…") { clearData = true }
-                        .confirmationDialog("Remove this profile’s cookies and website data? You may be signed out.",
-                                            isPresented: $clearData) {
-                            Button("Clear Website Data", role: .destructive) {
-                                let data = model.context(for: model.profile).store
-                                Task {
-                                    await data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-                                    status = "Website data removed."
-                                }
-                            }
+                    Button("Clear Website Data…") {
+                        if !model.context(for: model.profile).store.showClearData() {
+                            status = "Could not open Chromium’s website data settings."
                         }
+                    }
                 }
                 Section("Content blocking") {
                     Toggle("Block listed domains and their subdomains", isOn: $draft.blocking)

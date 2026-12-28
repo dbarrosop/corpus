@@ -78,7 +78,7 @@ function begin(type, url, method, request, body, clone) {
         else if (body instanceof ReadableStream) item.payloadState = "stream";
         else if (body instanceof Document) item.payload = new XMLSerializer().serializeToString(body);
         else {
-            // WebKit can serialize FormData (including files), blobs and byte
+            // Chromium can serialize FormData (including files), blobs and byte
             // buffers without sending them. Keep the matching multipart boundary.
             const encoded = new Response(body);
             const mime = encoded.headers.get("content-type");
@@ -188,7 +188,7 @@ function close() {
 }
 function drain() {
     // Page the transport, not the content. Don't split a surrogate pair
-    // between WebKit string conversions.
+    // between Chromium string conversions.
     if (!pending) {
         const batch = [];
         for (const [id, item] of queue) {

@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 @MainActor
 final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate {
@@ -9,7 +8,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     private let suggestions = AddressSuggestions()
     private let progress = NSProgressIndicator()
     private lazy var tabs = CompactTabStrip(model: model, editor: editor, progress: progress)
-    private let bar = NSToolbar(identifier: "Corpus.Navigation")
+    private let bar = NSToolbar(identifier: "CorpusLab.Navigation")
     private let back = NSToolbarItem(itemIdentifier: .init("Back"))
     private let forward = NSToolbarItem(itemIdentifier: .init("Forward"))
     private let address = NSToolbarItem(itemIdentifier: .init("Address"))
@@ -23,7 +22,6 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     private let downloads = NSToolbarItem(itemIdentifier: .init("Downloads"))
     var openLibrary: ((LibrarySection) -> Void)?
     var onBookmark: (() -> Void)?
-    private weak var actionHost: (any BrowserExtensions)?
     private var actions: [(id: String, item: NSToolbarItem)] = []
     private var items: [NSToolbarItem] {
         let browsing = AdaptiveDarkMode.isSupported ? [darkMode, bookmark] : [bookmark]
@@ -132,68 +130,45 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         items.first { $0.itemIdentifier == id }
     }
 
-    @available(macOS 15.4, *)
-    private func bindActions(to host: ExtensionHost?) {
-        if actionHost !== host {
-            (actionHost as? ExtensionHost)?.onActionsChanged = nil
-            actionHost = host
-            host?.onActionsChanged = { [weak self] in self?.updateActions() }
-        }
-        updateActions()
-    }
-
-    @available(macOS 15.4, *)
     private func updateActions() {
-        let host = actionHost as? ExtensionHost
-        let current: [(ExtensionPackage, WKWebExtension.Action)] = host?.packages.compactMap { package in
-            guard let tab = host?.window.active, tab.view === model.browser?.webView,
-                  let action = host?.loaded[package.id]?.action(for: tab) else { return nil }
-            return (package, action)
-        } ?? []
-
-        // Keep the native items (and popup anchors) stable during icon,
-        // badge and tab changes. AppKit handles narrow windows via overflow.
-        if actions.map(\.id) != current.map({ $0.0.id }) {
-            for entry in actions { bar.removeItem(identifier: entry.item.itemIdentifier) }
-            actions = current.map { package, _ in
-                let item = NSToolbarItem(itemIdentifier: .init("Extension.\(package.id)"))
-                item.label = package.name
-                item.target = self
-                item.action = #selector(invokeExtension(_:))
-                item.autovalidates = false
-                item.isBordered = false
-                return (package.id, item)
-            }
-            if let index = bar.items.firstIndex(of: address) {
-                for (offset, entry) in actions.enumerated() {
-                    bar.insertItem(withItemIdentifier: entry.item.itemIdentifier, at: index + 1 + offset)
-                }
-            }
+        let current = model.browser?.context.extensions?.actions ?? []
+        guard actions.map(\.id) != current.map(\.id) else { return }
+        for entry in actions { bar.removeItem(identifier: entry.item.itemIdentifier) }
+        actions = current.map { action in
+            let item = NSToolbarItem(itemIdentifier: .init("Extension.\(action.id)"))
+            item.label = action.name
+            item.toolTip = action.isProtonPass ? "Proton Pass (⇧⌘X)" : action.name
+            // Supply a public anchor view; standard image-only toolbar items
+            // do not expose the button's screen coordinates.
+            let button = NSButton()
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
+            button.image = action.image(size: 18)
+            button.imagePosition = .imageOnly
+            button.bezelStyle = .toolbar
+            button.isBordered = false
+            button.toolTip = item.toolTip
+            button.setAccessibilityLabel(action.name)
+            button.target = self
+            button.action = #selector(invokeExtension(_:))
+            item.view = button
+            item.target = self
+            item.action = #selector(invokeExtension(_:))
+            item.autovalidates = false
+            item.isBordered = false
+            return (action.id, item)
         }
-        for (entry, (package, action)) in zip(actions, current) {
-            let item = entry.item
-            let title = action.label.isEmpty ? package.name : action.label
-            let badge = action.badgeText
-            item.label = package.name
-            item.toolTip = badge.isEmpty ? title : "\(title) (\(badge))"
-            item.image = action.icon(for: .init(width: 18, height: 18))
-                ?? NSImage(systemSymbolName: "puzzlepiece.extension", accessibilityDescription: package.name)
-            item.isEnabled = action.isEnabled
-            if #available(macOS 26, *) {
-                item.badge = badge.isEmpty ? nil : .text(badge)
+        if let index = bar.items.firstIndex(of: address) {
+            for (offset, entry) in actions.enumerated() {
+                bar.insertItem(withItemIdentifier: entry.item.itemIdentifier, at: index + 1 + offset)
             }
         }
     }
 
-    @objc private func invokeExtension(_ item: NSToolbarItem) {
-        guard #available(macOS 15.4, *), let host = actionHost as? ExtensionHost,
-              let tab = host.window.active, let entry = actions.first(where: { $0.item === item }) else { return }
+    @objc private func invokeExtension(_ sender: AnyObject) {
+        guard let entry = actions.first(where: { $0.item === sender || $0.item.view === sender }) else { return }
         dismissSuggestions()
-        Task {
-            guard host.window.active === tab else { return }
-            do { try await host.performAction(entry.id, from: item) }
-            catch { NSApp.presentError(error) }
-        }
+        model.browser?.context.extensions?.performAction(entry.id)
     }
 
     func updateWorkspacePicker() {
@@ -228,11 +203,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
 
     func update(forceAddress: Bool = false) {
         let session = model.browser
-        // Page loading progress updates frequently. Only re-resolve WebKit
-        // actions on pane changes or explicit extension notifications.
-        if #available(macOS 15.4, *), forceAddress || actionHost !== session?.context.extensions {
-            bindActions(to: session?.context.extensions as? ExtensionHost)
-        }
+        updateActions()
         let loading = session?.webView.isLoading == true
         let url = session?.webView.url
         if AdaptiveDarkMode.isSupported {
@@ -257,7 +228,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         if forceAddress || field.currentEditor() == nil {
             editor.isHidden = true
             dismissSuggestions()
-            field.stringValue = session?.address ?? model.session.tab.map(model.title(for:)) ?? "Corpus"
+            field.stringValue = session?.address ?? model.session.tab.map(model.title(for:)) ?? "CorpusLab"
         }
     }
 

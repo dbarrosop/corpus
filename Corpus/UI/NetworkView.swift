@@ -35,7 +35,7 @@ struct NetworkView: View {
                     let sizes = rows.compactMap(\.timing?.transfer)
                     if !compact && !sizes.isEmpty {
                         Text("\(NetworkFormat.bytes(sizes.reduce(0, +))) transferred")
-                            .help("Sum of transfer sizes exposed by WebKit")
+                            .help("Sum of transfer sizes exposed by Chromium")
                     }
                     if !compact && !rows.isEmpty { Text("Span: \(NetworkFormat.time(range.span))") }
                     Spacer()

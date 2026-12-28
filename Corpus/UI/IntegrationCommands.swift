@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 enum TerminalLinks {
     /// Suggest loopback origins only, never auto-load anything from PTY output.

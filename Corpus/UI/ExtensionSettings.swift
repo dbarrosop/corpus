@@ -1,53 +1,53 @@
 import SwiftUI
-import WebKit
 
-@available(macOS 15.4, *)
 struct ExtensionSettings: View {
     let host: ExtensionHost
     let profile: BrowserProfile
     @State private var review: ExtensionPackage?
-    @State private var enabling = false
+    @State private var reading = false
     @State private var failure: String?
 
     var body: some View {
         Form {
             Section {
-                HStack {
-                    Label(profile.name, systemImage: "person.crop.circle").font(.headline)
-                    Spacer()
-                    if host.scanning || enabling { ProgressView().controlSize(.small) }
-                    Button("Scan Again") { Task { await host.refresh() } }
-                        .disabled(host.scanning || enabling)
+                Label(profile.name, systemImage: "person.crop.circle").font(.headline)
+                Text("Extensions run in all regular profiles, each with separate data. Private browsing is excluded. Quit and reopen the app to apply changes, including disabling an extension.")
+                if host.needsRestart {
+                    Label("Restart required", systemImage: "arrow.clockwise").foregroundStyle(.orange)
                 }
-                Text("Use Safari Web Extensions installed in Applications. Corpus keeps its own settings and permissions for each profile. Private browsing stays extension-free.")
-                    .foregroundStyle(.secondary)
-                Text("Reload open pages after enabling or disabling. Changes already made to a page may remain until you reload it.")
+                Text("Only extensions with a static popup page get a toolbar button. The popup may not see the selected tab. Chromium may reject incompatible extensions.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Installed extensions") {
-                if host.packages.isEmpty {
-                    Text(host.scanning ? "Looking for extensions…" : "No compatible Safari Web Extensions found.")
-                        .foregroundStyle(.secondary)
+            Section("Bundled extension") {
+                if let record = host.approvals.first(where: { $0.source == .protonPass }) {
+                    row(record)
+                } else if let url = ExtensionSource.protonPass.url, FileManager.default.fileExists(atPath: url.path) {
+                    HStack {
+                        Label("Proton Pass", systemImage: "key")
+                        Spacer()
+                        Button("Review and Enable…") { inspect(.protonPass) }
+                    }
+                } else {
+                    Text("Proton Pass is not bundled with this build.").foregroundStyle(.secondary)
                 }
-                ForEach(host.packages) { package in row(package) }
             }
-            if !host.issues.isEmpty {
-                Section("Unavailable") {
-                    ForEach(Set(host.issues).sorted(), id: \.self) { Text($0).textSelection(.enabled) }
+            Section("Trusted folders") {
+                ForEach(host.approvals.filter { $0.source != .protonPass }) { row($0) }
+                HStack {
+                    Button("Add Unpacked Extension…", action: chooseFolder)
+                    if reading { ProgressView().controlSize(.small) }
                 }
+                Text("Choose a Manifest V3 folder without a manifest key. Keep it in place. Changed files require a new review and get a new extension ID and storage. Disabling does not erase stored data.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .disabled(reading)
         .formStyle(.grouped)
-        .task { await host.refresh() }
         .sheet(item: $review) { package in
-            ExtensionReview(package: package, profile: profile, changed: host.reviewNeeded.contains(package.id)) {
+            ExtensionReview(package: package) {
                 review = nil
-                enabling = true
-                Task {
-                    defer { enabling = false }
-                    do { try await host.enable(package) }
-                    catch { failure = error.localizedDescription }
-                }
+                do { try host.approve(package) }
+                catch { failure = error.localizedDescription }
             }
         }
         .alert("Extension unavailable", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
@@ -55,145 +55,126 @@ struct ExtensionSettings: View {
         } message: { Text(failure ?? "") }
     }
 
-    private func row(_ package: ExtensionPackage) -> some View {
-        let context = host.loaded[package.id]
-        return HStack {
-            if let icon = package.extensionBundle.icon(for: .init(width: 32, height: 32)) {
-                Image(nsImage: icon).resizable().frame(width: 32, height: 32).accessibilityHidden(true)
-            } else {
-                Image(systemName: "puzzlepiece.extension").frame(width: 32).accessibilityHidden(true)
-            }
+    private func row(_ record: ExtensionApproval) -> some View {
+        HStack {
             VStack(alignment: .leading) {
-                Text(package.name).fontWeight(.medium)
-                Text("\(package.version) · \(package.id)").font(.caption).foregroundStyle(.secondary)
-                if host.reviewNeeded.contains(package.id) {
-                    Text("Update paused. Review the new version before enabling.").foregroundStyle(.orange)
-                    Button("Forget Approval") { disable(package) }.buttonStyle(.link)
+                Text(record.name).fontWeight(.medium)
+                if case .folder(let url) = record.source {
+                    Text(url.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                if package.requestsNativeMessaging {
-                    Text("Web-only mode. Features that require a companion app may not work.")
-                        .font(.caption).foregroundStyle(.secondary)
+                if let issue = host.issue(for: record) {
+                    Text("Skipped at startup: \(issue)").foregroundStyle(.orange)
+                } else {
+                    Text("Approved for startup").font(.caption).foregroundStyle(.secondary)
                 }
-                if let error = context?.errors.first { Text(error.localizedDescription).font(.caption) }
             }
             Spacer()
-            if context?.optionsPageURL != nil {
-                Button("Options…") { host.showOptions(package.id) }
+            Button("Review…") { inspect(record.source) }
+            Button("Disable") {
+                do { try host.disable(record.source) }
+                catch { failure = error.localizedDescription }
             }
-            Toggle("Enable \(package.name)", isOn: Binding(get: { context != nil }, set: { value in
-                if value { review = package } else { disable(package) }
-            }))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .disabled(enabling || host.scanning)
         }
     }
 
-    private func disable(_ package: ExtensionPackage) {
-        do { try host.disable(package.id) }
-        catch { failure = error.localizedDescription }
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Review"
+        if panel.runModal() == .OK, let url = panel.url { inspect(.folder(url)) }
+    }
+
+    private func inspect(_ source: ExtensionSource) {
+        reading = true
+        Task {
+            defer { reading = false }
+            do { review = try await Task.detached(priority: .userInitiated) { try ExtensionDiscovery.read(source) }.value }
+            catch { failure = error.localizedDescription }
+        }
     }
 }
 
-@available(macOS 15.4, *)
 private struct ExtensionReview: View {
     let package: ExtensionPackage
-    let profile: BrowserProfile
-    let changed: Bool
     let approve: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let manifest = package.manifest
         VStack(alignment: .leading, spacing: 12) {
-            Text("Enable \(package.name) in \(profile.name)?").font(.title2.bold())
-            if changed {
-                Text("The signing team, build or requested access changed. Check the details before approving.")
-                    .foregroundStyle(.orange)
-            }
+            Text("Enable \(package.approval.name) on restart?").font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Version \(package.version) (build \(package.installation.build))")
-                    Text("Signing team: \(package.installation.team)")
-                    Text(package.id)
-                    Text(package.installation.url.path).font(.caption).foregroundStyle(.secondary)
-                    if !package.access.features.isEmpty {
-                        Text(package.access.features.sorted().joined(separator: "\n")).fontWeight(.medium)
-                    }
-                    if package.requestsNativeMessaging {
-                        Text("Web-only mode: this extension requests nativeMessaging. Corpus will not let it contact a native helper. Some or all features may be unavailable.")
-                            .foregroundStyle(.secondary)
-                    }
-                    permissions("Permissions to grant", package.access.permissions)
-                    permissions("Website access", package.access.sites)
-                    if !package.access.sites.isEmpty {
-                        Text("The extension can read or change data on matching sites, including sign-in forms and passkey prompts.")
-                    }
-                    let bundle = package.extensionBundle
-                    let optional = Set(bundle.optionalPermissions.map(\.rawValue))
-                        .union(bundle.optionalPermissionMatchPatterns.map(\.string))
-                    if !optional.isEmpty { permissions("Optional access (not granted)", optional) }
+                    Text("Version \(manifest.version) · \(package.id == .protonPass ? "Pinned bundle" : "Unverified local files")")
+                    Text(package.id.url?.path ?? "").font(.caption).foregroundStyle(.secondary)
+                    Text("SHA-256: \(package.approval.digest)").font(.caption.monospaced())
+                    if manifest.background?.serviceWorker != nil { Text("Runs in the background") }
+                    permissions("Required permissions", manifest.permissions)
+                    permissions("Website access", manifest.hostPermissions)
+                    permissions("Runs scripts or styles on", manifest.contentScripts?.flatMap(\.matches))
+                    permissions("Website messaging", manifest.externallyConnectable?.matches)
+                    permissions("Optional requests", (manifest.optionalPermissions ?? []) + (manifest.optionalHostPermissions ?? []))
                 }
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider()
-            Text("Only enable extensions you trust. Updates from this signing team with the same or less access load automatically.")
+            Text("This approval applies to all current and future regular profiles. Extensions can read or change data on matching sites, including sign-in forms. Only enable files you trust.")
                 .font(.callout)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Enable", action: approve).buttonStyle(.borderedProminent)
+                Button("Enable on Restart", action: approve).buttonStyle(.borderedProminent)
             }
         }
         .padding(22)
-        .frame(width: 480, height: 465)
+        .frame(width: 500, height: 500)
     }
 
-    private func permissions(_ title: String, _ values: Set<String>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func permissions(_ title: String, _ values: [String]?) -> some View {
+        let unique = Set(values ?? [])
+        return VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.headline)
-            Text(values.isEmpty ? "None" : values.sorted().joined(separator: "\n")).font(.body.monospaced())
+            Text(unique.isEmpty ? "None" : unique.sorted().joined(separator: "\n")).font(.body.monospaced())
         }
     }
 }
 
 extension WorkspaceWindowController: NSMenuDelegate {
-    /// Resolve actions at menu-open time so that badges, the active tab and
-    /// profile cannot be stale after switching workspaces.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         menu.autoenablesItems = false
-        if #available(macOS 15.4, *), let host = model.browser?.context.extensions as? ExtensionHost,
-           let tab = host.window.active {
-            for package in host.packages {
-                if host.reviewNeeded.contains(package.id) {
-                    let review = menu.addItem(withTitle: "Review Update for \(package.name)…",
-                                              action: #selector(manageExtensions), keyEquivalent: "")
-                    review.target = self
-                    continue
-                }
-                guard let action = host.loaded[package.id]?.action(for: tab) else { continue }
-                let badge = action.badgeText.isEmpty ? "" : " (\(action.badgeText))"
-                let item = menu.addItem(withTitle: package.name + badge, action: #selector(invokeExtension(_:)), keyEquivalent: "")
-                item.target = self
-                item.toolTip = action.label
-                item.image = action.icon(for: .init(width: 16, height: 16))
-                item.isEnabled = action.isEnabled
-                item.representedObject = package.id
-            }
+        for action in model.browser?.context.extensions?.actions ?? [] {
+            let item = menu.addItem(withTitle: action.name, action: #selector(invokeExtension(_:)),
+                                    keyEquivalent: action.isProtonPass ? "x" : "")
+            if action.isProtonPass { item.keyEquivalentModifierMask = [.command, .shift] }
+            item.target = self
+            item.image = action.image(size: 16)
+            item.representedObject = action.id
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         let manage = menu.addItem(withTitle: "Manage Extensions…", action: #selector(manageExtensions), keyEquivalent: "")
         manage.target = self
     }
 
+    func menuHasKeyEquivalent(_ menu: NSMenu, for event: NSEvent, target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+                              action: UnsafeMutablePointer<Selector?>) -> Bool {
+        guard event.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift],
+              event.charactersIgnoringModifiers?.lowercased() == "x",
+              model.browser?.context.extensions?.actions.contains(where: \.isProtonPass) == true else { return false }
+        target.pointee = self
+        action.pointee = #selector(openProtonPass)
+        return true
+    }
+
+    @objc private func openProtonPass() {
+        model.browser?.context.extensions?.performAction(ExtensionDiscovery.protonID)
+    }
+
     @objc private func invokeExtension(_ item: NSMenuItem) {
-        guard #available(macOS 15.4, *), let id = item.representedObject as? String,
-              let host = model.browser?.context.extensions as? ExtensionHost else { return }
-        Task {
-            do { try await host.performAction(id) }
-            catch { NSApp.presentError(error) }
-        }
+        guard let id = item.representedObject as? String else { return }
+        model.browser?.context.extensions?.performAction(id)
     }
 
     @objc private func manageExtensions() {

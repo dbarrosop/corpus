@@ -1,4 +1,4 @@
-import WebKit
+import Foundation
 
 /// Counts only: the Performance panel doesn't need titles, URLs or form contents.
 enum HibernationBlock: String, CaseIterable {
@@ -12,7 +12,7 @@ enum HibernationBlock: String, CaseIterable {
     case input = "Keyboard or mouse interaction"
     case navigation = "Loading, blank or not a completed GET"
     case address = "Address not safe to restore"
-    case inspector = "Web Inspector enabled"
+    case inspector = "Chromium DevTools open"
     case media = "Media or capture"
     case controls = "Form fields or editors"
     case embedded = "Frames, embeds or canvases"
@@ -26,7 +26,7 @@ extension BrowserSession {
         if receivedInput { return .input }
         if webView.isLoading || !finishedGET { return .navigation }
         if webView.isInspectable { return .inspector }
-        if webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none { return .media }
+        if webView.capturingCamera || webView.capturingMicrophone { return .media }
         guard let url = webView.url, url.sanitizedAddress == url else { return .address }
         return nil
     }
@@ -34,8 +34,6 @@ extension BrowserSession {
     /// Check only detached pages. Never send field values out of the web process.
     func checkPageForHibernation(collapsed: Bool) async -> HibernationBlock? {
         if let block = hibernationBlock { return block }
-        let playing = await webView.requestMediaPlaybackState()
-        guard playing == .none else { return .media }
         guard !Task.isCancelled, hibernationBlock == nil else { return .unavailable }
         let script = """
         (() => {
@@ -69,20 +67,24 @@ extension BrowserSession {
                     return options.every(o => o.selected === o.defaultSelected);
                 }
                 // A non-editable wrapper isn't an editor. Keep custom editors
-                // unless they're empty (WebKit may leave a single line break).
+                // unless they're empty (Chromium may leave a single line break).
                 if (!field.isContentEditable && !field.matches('[role=textbox]')) return true;
                 return !field.textContent && !field.querySelector(':not(br)');
             }
             for (const field of document.querySelectorAll('input,textarea,select,[contenteditable],[role=textbox]')) {
                 if (!\(collapsed) || !pristine(field)) return 'controls';
             }
-            return 'ok';
+            return {x: scrollX, y: scrollY};
         })()
         """
         return await withCheckedContinuation { continuation in
             webView.evaluateJavaScript(script, in: nil, in: .defaultClient) { result in
+                if let point = (try? result.get()) as? [String: Double], let x = point["x"], let y = point["y"] {
+                    self.hibernationScroll = CGPoint(x: x, y: y)
+                    continuation.resume(returning: nil)
+                    return
+                }
                 let block: HibernationBlock? = switch try? result.get() as? String {
-                case "ok": nil
                 case "controls": .controls
                 case "embedded": .embedded
                 case "media": .media

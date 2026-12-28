@@ -1,5 +1,5 @@
 import Observation
-import WebKit
+import Foundation
 
 /// Owned by one developer panel. Only the inspected view can receive the
 /// main-frame probe; no profile-wide scripts or message handlers.
@@ -17,7 +17,7 @@ final class NetworkRecorder {
     private var generation = UUID()
     private var key = UUID().uuidString
     private var probeKey = UUID().uuidString
-    private var installedScript: WKUserScript?
+    private var installedScript: DeveloperScript?
     private var probeStarted: Double?
     private var documentID: UUID?
     @ObservationIgnored private var apiRows: [String: Int] = [:]
@@ -75,7 +75,7 @@ final class NetworkRecorder {
         onClose = nil
     }
 
-    // MARK: Main frame (WKNavigationDelegate)
+    // MARK: Main frame navigation
 
     func willNavigate(_ request: URLRequest) {
         guard recording, let url = NetworkEntry.requestURL(request.url) else { nextRequest = nil; return }
@@ -104,7 +104,7 @@ final class NetworkRecorder {
         onDocumentChange?()
     }
 
-    func response(_ response: URLResponse) {
+    func response(_ response: URLResponse, requestHeaders: [String: String]? = nil) {
         guard let response = response as? HTTPURLResponse, let index = documentIndex,
               let url = NetworkEntry.requestURL(response.url) else { return }
         if !entries[index].matchesURL(url) {
@@ -115,6 +115,7 @@ final class NetworkRecorder {
             entries[index].payload = nil
             entries[index].payloadEncoding = nil
         }
+        if let requestHeaders { entries[index].requestHeaders = NetworkEntry.headers(requestHeaders) }
         entries[index].status = response.statusCode
         entries[index].responseHeaders = NetworkEntry.headers(response.allHeaderFields)
     }
@@ -139,6 +140,9 @@ final class NetworkRecorder {
             nextRequest = nil
             // A failed provisional load can leave the old document visible.
             startSampling(backfill: false)
+        } else if recording, probeStarted == nil, let view = browser?.webView {
+            // Commit can precede the new URL or the renderer's execution context.
+            installProbe(in: view)
         }
     }
 
@@ -200,17 +204,16 @@ final class NetworkRecorder {
         }
     }
 
-    private func installProbe(in view: WKWebView) {
+    private func installProbe(in view: BrowserView) {
         guard let probe = Self.probe else {
             notice = "Fetch/XHR capture unavailable. Rebuild Corpus with its resources."
             return
         }
         let args = ["key": probeKey]
-        if installedScript == nil, let data = try? JSONSerialization.data(withJSONObject: args) {
-            let source = "(({key}) => {\n\(probe)\n})(\(String(decoding: data, as: UTF8.self)))"
-            let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-            view.configuration.userContentController.addUserScript(script)
-            installedScript = script
+        if installedScript == nil {
+            installedScript = DeveloperScript(in: view, key: probeKey, body: probe) { [weak self] in
+                self?.notice = "Could not capture Fetch/XHR at document start."
+            }
         }
         // Register for future navigations even if the current page is blank.
         // On a new document this acknowledges the early probe without draining it.
@@ -227,7 +230,7 @@ final class NetworkRecorder {
         }
     }
 
-    private func readProbe(_ view: WKWebView) async {
+    private func readProbe(_ view: BrowserView) async {
         let id = probeKey, token = generation
         do {
             var data = Data()
@@ -253,10 +256,8 @@ final class NetworkRecorder {
 
     private func removeProbe() {
         probeStarted = nil
-        if let script = installedScript, let content = browser?.webView.configuration.userContentController {
-            content.removeScript(script)
-            installedScript = nil
-        }
+        installedScript?.remove()
+        installedScript = nil
         browser?.webView.callAsyncJavaScript("window[key]?.close();", arguments: ["key": probeKey],
                                              in: nil, in: .page, completionHandler: nil)
         probeKey = UUID().uuidString

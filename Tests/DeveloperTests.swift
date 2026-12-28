@@ -1,6 +1,5 @@
 import Network
 import SwiftUI
-import WebKit
 import XCTest
 @testable import Corpus
 
@@ -32,8 +31,14 @@ final class DeveloperTests: XCTestCase {
         XCTAssertTrue(row.matches("401 example", kind: "Fetch/XHR", errorsOnly: true))
         XCTAssertTrue(row.matches("key=hidden", kind: "All", errorsOnly: false))
         XCTAssertFalse(row.matches("", kind: "Doc", errorsOnly: false))
-        let sanitized = try NetworkArchive.data([row], sanitized: true)
-        XCTAssertFalse(String(decoding: sanitized, as: UTF8.self).contains("hidden"))
+        var sensitive = row
+        sensitive.failure = "hidden failure detail"
+        sensitive.responseHeaders["content-type"] = "application/hidden"
+        sensitive.responseHeaders["location"] = "https://example.org/next?hidden=1"
+        let sanitized = try NetworkArchive.data([sensitive], sanitized: true)
+        let redacted = String(decoding: sanitized, as: UTF8.self)
+        XCTAssertFalse(redacted.contains("hidden"))
+        XCTAssertFalse(redacted.contains("#token"))
         row.requestHeaders["cookie"] = "sid=abc==; lang=en"
         row.responseHeaders["set-cookie"] = "token=updated; HttpOnly; Secure"
         let data = try NetworkArchive.data([row])
@@ -175,6 +180,48 @@ final class DeveloperTests: XCTestCase {
     }
 
     @MainActor
+    func testDeveloperScriptsPauseAndClose() async throws {
+        let (page, port) = try await startServer()
+        defer { page.cancel() }
+        let browser = BrowserSession(url: nil)
+        let tools = DeveloperTools(browser: browser)
+        defer { browser.close() }
+        let view = browser.webView
+        func load(_ path: String, title: String) async throws {
+            browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(path)")))
+            for _ in 0..<150 where view.isLoading || view.title != title {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(view.title, title)
+        }
+        func checkScripts(network: Bool, console: Bool, line: UInt = #line) async throws {
+            let expected = [network, network, console]
+            var scripts: [Bool]?
+            for _ in 0..<100 {
+                scripts = try await view.evaluateJavaScript("""
+                    [window.fetch, XMLHttpRequest.prototype.send, console.log].map(
+                        fn => !Function.prototype.toString.call(fn).includes('[native code]'))
+                    """) as? [Bool]
+                if scripts == expected { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(scripts, expected, line: line)
+        }
+        try await load("early", title: "Early")
+        try await checkScripts(network: true, console: true)
+        tools.network.record(false)
+        try await checkScripts(network: false, console: true)
+        try await load("fixture", title: "Local page")
+        try await checkScripts(network: false, console: true)
+        tools.network.record(true)
+        try await checkScripts(network: true, console: true)
+        tools.close()
+        try await checkScripts(network: false, console: false)
+        try await load("early", title: "Early")
+        try await checkScripts(network: false, console: false)
+    }
+
+    @MainActor
     func testCompleteNetworkBodiesAndBurst() async throws {
         let (page, port) = try await startServer()
         defer { page.cancel() }
@@ -185,7 +232,7 @@ final class DeveloperTests: XCTestCase {
         for _ in 0..<150 where view.title != "Local page" {
             try await Task.sleep(for: .milliseconds(20))
         }
-        // Keep the large fixture in WebKit. The page consumes the original
+        // Keep the large fixture in Chromium. The page consumes the original
         // Request and Response; the recorder must read independent copies.
         _ = try await view.evaluateJavaScript("""
             window.fetch = async (input, init) => {
@@ -261,8 +308,12 @@ extension DeveloperTests {
             });
             </script>
             """, baseURL: nil)
-        for _ in 0..<100 where page.title != "Shortcut" { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<100 where page.title != "Shortcut" || page.isLoading { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(window.makeFirstResponder(page))
+        // A newly presented Chromium widget can return shortcuts to the menu
+        // without dispatching a DOM event during the initial focus transition.
+        // Space the first synthetic keystroke away from that transition.
+        try await Task.sleep(for: .seconds(1))
         func press(_ time: TimeInterval, repeatKey: Bool = false) throws {
             let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                                      timestamp: time, windowNumber: window.windowNumber, context: nil,
@@ -272,7 +323,7 @@ extension DeveloperTests {
             XCTAssertTrue(window.performKeyEquivalent(with: key))
         }
         func expectPagePresses(_ expected: [String], line: UInt = #line) async throws {
-            // WebKit queues keys until the previous one has been acknowledged.
+            // Chromium handles keys asynchronously in the renderer.
             var presses: [String]?
             for _ in 0..<100 {
                 presses = try await page.evaluateJavaScript("window.presses") as? [String]
@@ -624,6 +675,9 @@ extension DeveloperTests {
         let entry = try XCTUnwrap(tools.network.entries.first { $0.url.path == "/api" })
         XCTAssertEqual(entry.payload, "background")
         XCTAssertEqual(entry.preview, #"{"result":42}"#)
+        for _ in 0..<100 where !tools.network.entries.contains(where: { $0.url.path == "/startup" }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertTrue(tools.network.entries.contains { $0.url.path == "/startup" })
         XCTAssertEqual(tools.mode, .minimized)
         // The restored dock retains its height but follows the current window width.
@@ -649,6 +703,7 @@ extension DeveloperTests {
         model.newBrowser()
         XCTAssertNil(browser.network)
         XCTAssertNil(controller.developerPanel)
-        XCTAssertTrue(view.configuration.userContentController.userScripts.isEmpty)
+        XCTAssertFalse(tools.network.recording)
+        XCTAssertTrue(tools.network.entries.isEmpty)
     }
 }

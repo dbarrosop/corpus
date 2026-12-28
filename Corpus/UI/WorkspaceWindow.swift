@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 final class WorkspaceWindow: NSWindow {
     var onPane: ((UUID) -> Void)?
@@ -10,7 +9,7 @@ final class WorkspaceWindow: NSWindow {
     var onAddressReturn: ((NSEvent.ModifierFlags) -> Bool)?
     var onMouseDown: ((NSPoint) -> Void)?
     private(set) weak var pageEscape: NSEvent?
-    private weak var shortcutPage: WKWebView?
+    private weak var shortcutPage: BrowserView?
     private var shortcutTime: TimeInterval = 0
 
     override func resignKey() {
@@ -21,13 +20,13 @@ final class WorkspaceWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if event.type == .flagsChanged {
             onCommandChange?(event.modifierFlags.contains(.command))
-        } else if event.type == .leftMouseDown || event.type == .rightMouseDown {
+        } else if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown {
             shortcutPage = nil
             onMouseDown?(event.locationInWindow)
             trackPane(contentView?.hitTest(event.locationInWindow), input: event)
         } else if event.type == .keyDown,
                   !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v" {
-            // WebKit can use a child view as first responder. Record input
+            // Chromium can use a child view as first responder. Record input
             // without re-selecting the pane on every character.
             shortcutPage = nil
             trackPane(firstResponder as? NSView, input: event, focus: false)
@@ -37,6 +36,10 @@ final class WorkspaceWindow: NSWindow {
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         let changed = super.makeFirstResponder(responder)
+        // Wait until AppKit has finished switching responders before asking
+        // CEF to focus its renderer child; doing this in becomeFirstResponder
+        // lets the wrapper swallow the first key after a pane switch.
+        if changed, let page = responder as? BrowserView { page.focus() }
         if changed { trackPane(firstResponder as? NSView) }
         return changed
     }
@@ -54,32 +57,40 @@ final class WorkspaceWindow: NSWindow {
     }
 
     private func handlePaletteShortcut(_ event: NSEvent, flags: NSEvent.ModifierFlags) -> Bool {
-        guard event.type == .keyDown, !event.isARepeat else { return false }
+        guard event.type == .keyDown else { return false }
         guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "k",
               let view = firstResponder as? NSView,
-              let page = sequence(first: view, next: { $0.superview }).first(where: { $0 is WKWebView }) as? WKWebView
+              let page = sequence(first: view, next: { $0.superview }).first(where: { $0 is BrowserView }) as? BrowserView
         else {
             shortcutPage = nil
             return false
         }
 
-        // WebKit can send unhandled events back with the original timestamp.
-        // Leave the first press on the normal WebKit → menu path, and take
+        // Chromium can send unhandled events back with the original timestamp.
+        // Leave the first press on the normal Chromium → menu path, and take
         // only a distinct second press on the same page.
         let elapsed = event.timestamp - shortcutTime
-        if shortcutPage === page, elapsed > 0, elapsed <= 2, let onPalette {
+        if !event.isARepeat, shortcutPage === page, elapsed > 0, elapsed <= 2, let onPalette {
             shortcutPage = nil
             sendEscape(to: page, at: event.timestamp)
             onPalette()
             return true
         }
-        shortcutPage = page
-        shortcutTime = event.timestamp
-        return false
+        if !event.isARepeat {
+            shortcutPage = page
+            shortcutTime = event.timestamp
+        }
+        page.unhandledPalette = { [weak self, weak page] in
+            guard let self, let page, shortcutPage === page, page.window === self else { return }
+            shortcutPage = nil
+            onPalette?()
+        }
+        firstResponder?.keyDown(with: event)
+        return true
     }
 
-    private func sendEscape(to page: WKWebView, at timestamp: TimeInterval) {
-        // Send the pair directly to WebKit before the palette takes keyboard focus.
+    private func sendEscape(to page: BrowserView, at timestamp: TimeInterval) {
+        // Send the pair directly to Chromium before the palette takes keyboard focus.
         func escape(_ type: NSEvent.EventType) -> NSEvent? {
             NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
                              timestamp: timestamp, windowNumber: windowNumber, context: nil,
@@ -88,8 +99,8 @@ final class WorkspaceWindow: NSWindow {
         }
         guard let down = escape(.keyDown), let up = escape(.keyUp) else { return }
         pageEscape = down
-        page.keyDown(with: down)
-        page.keyUp(with: up)
+        firstResponder?.keyDown(with: down)
+        firstResponder?.keyUp(with: up)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

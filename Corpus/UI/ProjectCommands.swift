@@ -67,7 +67,7 @@ extension WorkspaceWindowController {
             }.joined(separator: "\n")
         }
         guard NSApp.modalWindow == nil, window?.attachedSheet == nil else {
-            throw WorkspaceError("Dismiss the active dialog in Corpus first.")
+            throw WorkspaceError("Dismiss the active dialog in CorpusLab first.")
         }
         var split: SplitDirection?
         if verb == "open" || verb == "terminal" {

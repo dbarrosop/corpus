@@ -63,10 +63,5 @@
     <string>Share your location with websites only when you approve.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Share your location with websites only when you approve.</string>
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSAllowsArbitraryLoadsInWebContent</key>
-        <true/>
-    </dict>
 </dict>
 </plist>

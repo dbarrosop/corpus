@@ -23,7 +23,7 @@ enum NetworkArchive {
         }
         let log: Fields = [
             "version": "1.2", "creator": ["name": "Corpus", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"],
-            "comment": sanitized ? "Queries, headers, cookies and bodies omitted." : "WebKit data. UNKNOWN and -1 indicate unavailable measurements.",
+            "comment": sanitized ? "Queries, headers, cookies and bodies omitted." : "Chromium data. UNKNOWN and -1 indicate unavailable measurements.",
             "entries": entries
         ]
         return try JSONSerialization.data(withJSONObject: ["log": log], options: [.prettyPrinted, .withoutEscapingSlashes])
@@ -67,7 +67,7 @@ enum NetworkArchive {
             }
         }
         let timing = row.timing
-        let mime = row.responseHeaders["content-type"]?.components(separatedBy: ";").first ?? ""
+        let mime = fields["content-type"]?.components(separatedBy: ";").first ?? ""
         var content: Fields = ["size": timing?.decoded ?? -1, "mimeType": mime]
         if !sanitized, let body = row.preview {
             content["text"] = body
@@ -75,7 +75,7 @@ enum NetworkArchive {
             if timing?.decoded == nil { content["size"] = row.bodyData(response: true)?.count ?? -1 }
         }
         return [
-            "status": row.status ?? 0, "statusText": row.failure ?? "", "httpVersion": timing?.transport ?? "",
+            "status": row.status ?? 0, "statusText": sanitized ? "" : row.failure ?? "", "httpVersion": timing?.transport ?? "",
             "cookies": cookies, "headers": headers(fields), "content": content, "redirectURL": fields["location"] ?? "",
             "headersSize": -1, "bodySize": timing?.encoded ?? -1, "_transferSize": timing?.transfer ?? -1
         ]

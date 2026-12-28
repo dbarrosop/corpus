@@ -1,7 +1,6 @@
 import AppKit
 import CryptoKit
 import Observation
-import WebKit
 
 /// Site icons keyed by scheme, host and port. A tab that hasn't loaded yet
 /// (restored or hibernated) still finds its icon by URL. Private profiles
@@ -54,7 +53,7 @@ final class Favicons {
     }
 
     /// Fetch the icon a loaded page declares, once per site per launch.
-    func refresh(from webView: WKWebView, isPrivate: Bool) {
+    func refresh(from webView: BrowserView, isPrivate: Bool) {
         guard fetches, let page = webView.url, let key = Self.key(for: page), attempted.insert(key).inserted else { return }
         let script = """
         return [...document.querySelectorAll('link[rel]')].filter(l => /(^|\\s)(icon|apple-touch-icon)(\\s|$)/i.test(l.rel))

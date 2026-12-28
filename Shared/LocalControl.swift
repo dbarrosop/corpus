@@ -14,7 +14,7 @@ struct CLIReply: Codable, Sendable {
 struct LocalControl: Sendable {
     let path: String
 
-    init(name: String = "dev.corpus.browser.sock") {
+    init(name: String = "dev.corpus.chromium.sock") {
         path = FileManager.default.temporaryDirectory.appendingPathComponent(name).path
     }
 

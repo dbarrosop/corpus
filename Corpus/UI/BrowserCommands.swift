@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import WebKit
 
 extension WorkspaceController {
     private func needsChatGPTConfirmation(_ page: URL) -> Bool {
@@ -113,13 +112,7 @@ extension WorkspaceWindowController {
 
     @objc func toggleInspection() {
         guard let web = model.browser?.webView else { return }
-        if web.isInspectable { web.isInspectable = false; return }
-        let alert = NSAlert()
-        alert.messageText = "Allow Safari Web Inspector for this pane?"
-        alert.informativeText = "Inspector can read and modify this page. In Safari, enable developer features under Settings → Advanced, then choose Develop → this Mac → Corpus. This pane stays inspectable until you disable it or close it."
-        alert.addButton(withTitle: "Allow Inspection")
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn { web.isInspectable = true }
+        web.isInspectable.toggle()
     }
 
     @objc func showDOM() {

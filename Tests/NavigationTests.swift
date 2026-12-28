@@ -1,12 +1,11 @@
 import AppKit
 import Network
-import WebKit
 import XCTest
 @testable import Corpus
 
 extension XCTestCase {
     @MainActor
-    func startServer() async throws -> (NWListener, UInt16) {
+    func startServer(onRequest: (@Sendable (String) -> Void)? = nil) async throws -> (NWListener, UInt16) {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: parameters)
@@ -14,6 +13,7 @@ extension XCTestCase {
             connection.start(queue: .main)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
                 let request = String(decoding: data ?? Data(), as: UTF8.self)
+                onRequest?(request)
                 let download = request.hasPrefix("GET /download ")
                 let cors = request.hasPrefix("POST /cors")
                 let corsHeaders = "Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: X-Fixture\r\n"
@@ -27,6 +27,12 @@ extension XCTestCase {
                 let body: String
                 if api { body = #"{"result":42}"# }
                 else if script { body = "window.assetLoaded = true;" }
+                else if request.hasPrefix("GET /document/"),
+                        let host = request.components(separatedBy: "\r\n").first(where: { $0.lowercased().hasPrefix("host: ") }),
+                        let port = UInt16(host.split(separator: ":").last ?? "") {
+                    let title = request.hasPrefix("GET /document/blocked ") ? "Filtered" : "Unfiltered"
+                    body = "<title>\(title)</title><p>Search Content</p><script src='http://127.0.0.1:\(port)/asset'></script>"
+                }
                 else if download { body = "file payload" }
                 else if request.hasPrefix("GET /early ") { body = "<script>fetch('/startup')</script><title>Early</title>" }
                 else { body = "<title>Local page</title><p>Corpus</p>" }
@@ -36,7 +42,7 @@ extension XCTestCase {
             }
         }
         listener.start(queue: .main)
-        // A non-nil .any (port 0) is not a bound listener yet. WebKit
+        // A non-nil .any (port 0) is not a bound listener yet. Chromium
         // rejects requests to restricted ports before they reach the server.
         for _ in 0..<100 where (listener.port?.rawValue ?? 0) == 0 {
             try await Task.sleep(for: .milliseconds(20))
@@ -273,9 +279,9 @@ final class NavigationTests: XCTestCase {
         XCTAssertNil(passive.preview)
         XCTAssertNil(passive.method)
         XCTAssertTrue(passive.missingBody(response: true).contains("predates"))
-        XCTAssertEqual(view.configuration.userContentController.userScripts.count, 2)
+        XCTAssertTrue(log.recording)
         let sibling = BrowserSession(url: nil, context: browser.context)
-        XCTAssertTrue(sibling.webView.configuration.userContentController.userScripts.isEmpty)
+        XCTAssertNil(sibling.network)
         sibling.close()
         let result = try await view.callAsyncJavaScript("""
             const response = await fetch('/api?key=hidden', {method:'POST',
@@ -306,7 +312,7 @@ final class NavigationTests: XCTestCase {
         controller.showNetwork()
         XCTAssertTrue(controller.developerPanel === tools)
         log.record(false)
-        XCTAssertEqual(view.configuration.userContentController.userScripts.count, 1) // Console remains live
+        XCTAssertFalse(log.recording)
         _ = try await view.callAsyncJavaScript("await fetch('/paused'); return true", arguments: [:], in: nil, contentWorld: .page)
         let restored = try await view.evaluateJavaScript("fetch === savedFetch")
         XCTAssertEqual(restored as? Bool, true)
@@ -339,12 +345,12 @@ final class NavigationTests: XCTestCase {
         try await wait { log.entries.contains { $0.url.path == "/startup" && $0.preview != nil } }
         let startup = try XCTUnwrap(log.entries.first { $0.url.path == "/startup" })
         XCTAssertTrue(startup.missingBody(response: false).contains("no payload"))
-        XCTAssertEqual(view.configuration.userContentController.userScripts.count, 2)
+        XCTAssertTrue(log.recording)
         XCTAssertTrue(controller.developerPanel === tools)
         XCTAssertTrue(tools.window === window)
         _ = try await view.evaluateJavaScript("window.wrappedFetch = fetch; void 0")
         tools.close()
-        XCTAssertTrue(view.configuration.userContentController.userScripts.isEmpty)
+        XCTAssertFalse(log.recording)
         let unwrapped = try await view.evaluateJavaScript("fetch !== wrappedFetch")
         XCTAssertEqual(unwrapped as? Bool, true)
         XCTAssertTrue(log.entries.isEmpty)
@@ -372,6 +378,9 @@ final class NavigationTests: XCTestCase {
         window.layoutIfNeeded()
         XCTAssertEqual(field.stringValue, url.absoluteString)
         XCTAssertTrue(field.isHiddenOrHasHiddenAncestor)
+        for _ in 0..<50 where !strip.subviews.flatMap(\.subviews).contains(where: { $0.toolTip == "Reload Page" }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         let buttons = strip.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
         let reload = try XCTUnwrap(buttons.first { $0.toolTip == "Reload Page" })
         let tab = try XCTUnwrap(reload.superview)
@@ -397,6 +406,30 @@ final class NavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testFirstNavigationDoesNotExposeBlankPageOrRestoreSubmittedForms() async throws {
+        let (listener, port) = try await startServer()
+        defer { listener.cancel() }
+        let browser = BrowserSession(url: nil)
+        defer { browser.close() }
+        let view = browser.webView
+        let log = NetworkRecorder(browser: browser)
+        browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/form")))
+        try await waitFor(view, path: "/form")
+        XCTAssertFalse(view.canGoBack)
+        XCTAssertTrue(browser.finishedGET)
+        _ = try await view.evaluateJavaScript("""
+            const form = document.createElement('form');
+            form.action = '/submitted';
+            document.body.append(form);
+            form.submit();
+            """)
+        try await waitFor(view, path: "/submitted")
+        XCTAssertFalse(browser.finishedGET, "A GET form is not safe to hibernate")
+        XCTAssertEqual(log.entries.first?.method, "GET")
+        XCTAssertNil(view.saveHistory(scroll: .zero))
+    }
+
+    @MainActor
     func testAddressBarAndLocalhostHistory() async throws {
         let (listener, port) = try await startServer()
         defer { listener.cancel() }
@@ -416,6 +449,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(field.sendAction(field.action, to: field.target))
         try await waitFor(browser.webView, path: "/first")
         XCTAssertEqual(browser.title, "Local page")
+        XCTAssertFalse(browser.webView.canGoBack, "An initial blank renderer must not become a history entry")
         browser.load(try XCTUnwrap(Address.resolve("127.0.0.1:\(port)/second")))
         try await waitFor(browser.webView, path: "/second")
         XCTAssertTrue(browser.webView.canGoBack)
@@ -438,7 +472,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(browser.webView.canGoForward)
         XCTAssertFalse(model.library.entries(.history, in: model.profile).isEmpty)
 
-        // Exercise WebKit's related-view protocol, not a second GET to a copied URL.
+        // Exercise Chromium's related-view protocol, not a second GET to a copied URL.
         _ = try await browser.webView.evaluateJavaScript("""
             window.addEventListener("message", event => {
                 if (event.origin === location.origin) window.signInResult = event.data;
@@ -488,7 +522,7 @@ final class NavigationTests: XCTestCase {
         model.library.add(first, kind: .history, in: model.profile)
         model.library.add(second, kind: .history, in: model.profile)
         let browser = try XCTUnwrap(model.browser)
-        // Finishing a WebKit navigation doesn't mean AppKit has finished
+        // Finishing a Chromium navigation doesn't mean AppKit has finished
         // laying out the toolbar or installed its shared field editor.
         func focusEditor() async throws -> NSTextView {
             window.layoutIfNeeded()
@@ -626,7 +660,7 @@ final class NavigationTests: XCTestCase {
         for _ in 0..<120 where model.lastHibernationSkips == nil { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(model.isSleeping(page))
         XCTAssertEqual(model.sleepingCount, 1)
-        XCTAssertTrue(released(), "The WKWebView itself should be released")
+        XCTAssertTrue(released(), "The BrowserView itself should be released")
         XCTAssertEqual(model.lastHibernationSkips, [.expanded: 1, .split: 2, .pinned: 1, .active: 1, .controls: 1])
         let draft = try await editor.evaluateJavaScript("document.querySelector('[type=search]').value")
         XCTAssertEqual(draft as? String, "unsaved")
@@ -749,7 +783,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(lookups.isEmpty)
         XCTAssertNil(window.attachedSheet)
 
-        // Use Return so the real WebKit control activates even when the hosted
+        // Use Return so the real Chromium control activates even when the hosted
         // test window isn't frontmost and would swallow the first mouse click.
         func activateAndRespond(_ response: NSApplication.ModalResponse, line: UInt = #line) async throws {
             XCTAssertTrue(window.makeFirstResponder(view))
@@ -798,13 +832,9 @@ final class NavigationTests: XCTestCase {
         model.showSelection()
         defer { window.orderOut(nil); model.shutdown() }
         let browser = try XCTUnwrap(model.browser)
-        for selector in [
-            "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:",
-            "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:",
-            "webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:"
-        ] {
-            XCTAssertTrue(browser.responds(to: NSSelectorFromString(selector)), selector)
-        }
+        XCTAssertNotNil(browser.webView.requestPermission)
+        XCTAssertNotNil(browser.webView.chooseFiles)
+        XCTAssertNotNil(browser.webView.scriptDialog)
         browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/auth")))
         for _ in 0..<100 where window.attachedSheet == nil {
             try await Task.sleep(for: .milliseconds(30))
@@ -836,11 +866,7 @@ final class NavigationTests: XCTestCase {
                 try await context.apply(profile)
             }
             let title = blocked ? "Filtered" : "Unfiltered"
-            let html = """
-                <title>\(title)</title><p>Search Content</p>
-                <script src="http://127.0.0.1:\(port)/asset"></script>
-                """
-            view.loadHTMLString(html, baseURL: base)
+            browser.load(base.appendingPathComponent(blocked ? "blocked" : "allowed"))
             for _ in 0..<100 where view.title != title || view.isLoading {
                 try await Task.sleep(for: .milliseconds(30))
             }
@@ -860,135 +886,8 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(try ContentBlocking.domains("Example.org\nexample.org"), ["example.org"])
     }
 
-    private func writeExtensionFixture(at root: URL) throws -> String {
-        let manifest = """
-        {"manifest_version":3,"name":"Corpus fixture","version":"1.0","description":"Injection test",
-         "permissions":["storage"], "optional_permissions":["cookies"],
-         "optional_host_permissions":["https://example.org/*"],
-         "content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["early.js"],"run_at":"document_start","world":"MAIN"},
-                            {"matches":["http://127.0.0.1/*"],"js":["hello.js"],"run_at":"document_end"}],
-         "web_accessible_resources":[{"matches":["http://127.0.0.1/*"],"resources":["picker.html"]}]}
-        """
-        try Data(manifest.utf8).write(to: root.appendingPathComponent("manifest.json"))
-        // As with a passkey extension, the page-world script runs first, then
-        // an isolated content script puts the extension's picker in a frame.
-        let hello = """
-        document.documentElement.dataset.corpus = 'injected';
-        const frame = document.createElement('iframe');
-        frame.src = browser.runtime.getURL('picker.html');
-        document.body.appendChild(frame);
-        """
-        try Data(hello.utf8).write(to: root.appendingPathComponent("hello.js"))
-        let early = """
-        window.corpusEarly = document.readyState;
-        window.corpusPicker = new Promise(resolve => addEventListener('message', event => {
-            if (event.data === 'picker-ready') resolve(event.origin);
-        }));
-        """
-        try Data(early.utf8).write(to: root.appendingPathComponent("early.js"))
-        try Data("<script src='picker.js'></script>".utf8).write(to: root.appendingPathComponent("picker.html"))
-        try Data("parent.postMessage('picker-ready', '*')".utf8).write(to: root.appendingPathComponent("picker.js"))
-        return manifest
-    }
-
     @MainActor
-    func testExtensionInjectionIsolationUpdateAndRevocation() async throws {
-        guard #available(macOS 15.4, *) else { throw XCTSkip("WKWebExtension needs macOS 15.4") }
-        let (listener, port) = try await startServer()
-        defer { listener.cancel() }
-        let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let root = URL.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: root)
-        }
-        let manifest = try writeExtensionFixture(at: root)
-        let bundle = try await WKWebExtension(resourceBaseURL: root)
-        let install = ExtensionInstallation(url: root, identifier: "local.test", team: "A", codeHash: Data([1]), build: "1")
-        let fixture = try ExtensionPackage(installation: install, bundle: bundle)
-        XCTAssertEqual(fixture.access.sites, ["http://127.0.0.1/*"])
-        XCTAssertEqual(fixture.access.permissions, ["storage"])
-        let profile = BrowserProfile(id: UUID(), name: "Test")
-        let approvals = ExtensionApprovals(profile: profile.id, defaults: defaults)
-        let approval = fixture.approval(previous: nil)
-        approvals.save(approval)
-        let context = BrowserContext(profile, extensionDefaults: defaults)
-        let host = try XCTUnwrap(context.extensions as? ExtensionHost)
-        let browser = BrowserSession(url: nil, context: context)
-        let other = BrowserSession(url: nil, context: BrowserContext(.ephemeral, extensionDefaults: defaults))
-        defer {
-            browser.close()
-            other.close()
-            host.shutdown()
-        }
-        host.focus(browser.webView)
-        XCTAssertTrue(host.window.active?.view === browser.webView)
-        XCTAssertTrue(browser.webView.configuration.webExtensionController === host.controller)
-        XCTAssertNil(other.webView.configuration.webExtensionController)
-        XCTAssertTrue(host.controller.configuration.defaultWebsiteDataStore === context.store)
-        host.reconcile([fixture], issues: [])
-        let loaded = try XCTUnwrap(host.loaded[fixture.id], host.issues.joined())
-        XCTAssertFalse(loaded.hasAccessToPrivateData)
-        XCTAssertTrue(loaded.hasPermission(.storage))
-        XCTAssertFalse(loaded.hasPermission(.cookies))
-        XCTAssertEqual(loaded.uniqueIdentifier, "local.test (A)")
-        XCTAssertFalse(loaded.hasPermission(.nativeMessaging))
-        XCTAssertNotNil(loaded.deniedPermissions[.nativeMessaging])
-        XCTAssertTrue(loaded.unsupportedAPIs.contains("browser.runtime.sendNativeMessage"))
-        XCTAssertTrue(loaded.unsupportedAPIs.contains("browser.runtime.connectNative"))
-
-        func visit(_ browser: BrowserSession, path: String) async throws -> Bool {
-            browser.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)")))
-            try await waitFor(browser.webView, path: path)
-            let value = try await browser.webView.evaluateJavaScript("document.documentElement.dataset.corpus === 'injected'")
-            return try XCTUnwrap(value as? Bool)
-        }
-        let first = try await visit(browser, path: "/permitted")
-        XCTAssertTrue(first)
-        let early = try await browser.webView.evaluateJavaScript("window.corpusEarly")
-        XCTAssertEqual(early as? String, "loading")
-        let picker = try await browser.webView.callAsyncJavaScript("""
-            return Promise.race([window.corpusPicker, new Promise(resolve => setTimeout(() => resolve('timeout'), 3000))])
-            """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(picker as? String, "webkit-extension://\(approval.origin.uuidString.lowercased())")
-        let isolated = try await visit(other, path: "/private")
-        XCTAssertFalse(isolated)
-        let next = ExtensionInstallation(url: root, identifier: fixture.id, team: "A", codeHash: Data([2]), build: "2")
-        let update = try ExtensionPackage(installation: next, bundle: bundle)
-        host.reconcile([update], issues: [])
-        let replacement = try XCTUnwrap(host.loaded[fixture.id])
-        XCTAssertTrue(replacement.isLoaded)
-        XCTAssertFalse(loaded.isLoaded)
-        XCTAssertEqual(replacement.uniqueIdentifier, loaded.uniqueIdentifier)
-        let expanded = manifest.replacingOccurrences(of: "\"permissions\":[\"storage\"]",
-                                                     with: "\"permissions\":[\"storage\",\"tabs\"]")
-        try Data(expanded.utf8).write(to: root.appendingPathComponent("manifest.json"))
-        let expandedBundle = try await WKWebExtension(resourceBaseURL: root)
-        let expandedInstall = ExtensionInstallation(url: root, identifier: fixture.id, team: "A", codeHash: Data([3]), build: "3")
-        host.reconcile([try ExtensionPackage(installation: expandedInstall, bundle: expandedBundle)], issues: [])
-        XCTAssertTrue(host.reviewNeeded.contains(fixture.id))
-        XCTAssertFalse(replacement.isLoaded)
-        XCTAssertNil(host.loaded[fixture.id])
-        let changed = ExtensionInstallation(url: root, identifier: fixture.id, team: "B", codeHash: Data([4]), build: "3")
-        host.reconcile([try ExtensionPackage(installation: changed, bundle: bundle)], issues: [])
-        XCTAssertTrue(host.reviewNeeded.contains(fixture.id))
-        XCTAssertFalse(loaded.isLoaded)
-        let paused = try await visit(browser, path: "/paused")
-        XCTAssertFalse(paused)
-        host.reconcile([update], issues: [])
-        XCTAssertEqual(host.loaded[fixture.id]?.uniqueIdentifier, "local.test (A)")
-        try host.disable(fixture.id)
-        host.reconcile([update], issues: [])
-        XCTAssertTrue(host.loaded.isEmpty)
-        let disabled = try await visit(browser, path: "/disabled")
-        XCTAssertFalse(disabled)
-        XCTAssertFalse(ExtensionApprovals(profile: profile.id, defaults: defaults).hasEnabled)
-    }
-
-    @MainActor
-    private func waitFor(_ view: WKWebView, path: String) async throws {
+    private func waitFor(_ view: BrowserView, path: String) async throws {
         for _ in 0..<200 {
             if !view.isLoading && view.url?.path == path && view.title != nil { return }
             try await Task.sleep(for: .milliseconds(25))

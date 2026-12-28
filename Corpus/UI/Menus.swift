@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 extension WorkspaceController {
     static let tabShortcutNumbers = 1...9
@@ -30,13 +29,13 @@ extension WorkspaceWindowController: NSMenuItemValidation {
             item.target = self
         }
 
-        let app = submenu("Corpus")
-        app.addItem(withTitle: "About Corpus", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let app = submenu("CorpusLab")
+        app.addItem(withTitle: "About CorpusLab", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         command(app, "Settings…", ",", #selector(showSettings))
         app.addItem(.separator())
-        app.addItem(withTitle: "Hide Corpus", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "Quit Corpus", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "Hide CorpusLab", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit CorpusLab", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let file = submenu("File")
         command(file, "New Browser Tab", "t", #selector(newBrowser))
@@ -74,16 +73,14 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(browser, "Profiles and Website Settings…", "", #selector(showProfiles))
         command(browser, "Private Browsing", "n", #selector(showPrivate), [.command, .shift])
 
-        if #available(macOS 15.4, *) {
-            let extensions = submenu("Extensions")
-            extensions.delegate = self
-        }
+        let extensions = submenu("Extensions")
+        extensions.delegate = self
 
         let develop = submenu("Develop")
         command(develop, "Developer Tools…", "j", #selector(showDeveloperTools), [.command, .shift])
         command(develop, "Show Network…", "e", #selector(showNetwork), [.command, .shift])
         command(develop, "Reload from Origin", "r", #selector(reloadOrigin), [.command, .option])
-        command(develop, "Allow Web Inspector for This Page", "i", #selector(toggleInspection), [.command, .option])
+        command(develop, "Chromium DevTools", "i", #selector(toggleInspection), [.command, .option])
         command(develop, "View Page DOM", "u", #selector(showDOM), [.command, .option])
         command(develop, "Copy Page URL as cURL", "", #selector(copyAsCurl))
         develop.addItem(.separator())

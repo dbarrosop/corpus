@@ -1,217 +1,166 @@
 import AppKit
 import Observation
-import WebKit
 
-/// BrowserContext has no extension host on 15.0–15.3 or for private profiles.
-@MainActor
-protocol BrowserExtensions: AnyObject {
-    func configure(_ configuration: WKWebViewConfiguration)
-    func prepare() async
-    func prepareNavigation(to url: URL, in view: WKWebView)
-    func refreshIfEnabled()
-    func opened(_ view: WKWebView)
-    func changed(_ view: WKWebView)
-    func closed(_ view: WKWebView)
-    func focus(_ view: WKWebView?)
-    func shutdown()
+/// CEF reads --load-extension once, before the first profile or pane exists.
+/// Keep that snapshot separate from edits to the next launch’s approvals.
+struct ExtensionStartup {
+    private(set) var paths: [String] = []
+    private(set) var requested: [ExtensionApproval] = []
+    private(set) var actions: [ExtensionAction] = []
+    private(set) var issues: [ExtensionSource: String] = [:]
+
+    static func prepare(root: URL, approvals: [ExtensionApproval]) throws -> Self {
+        let files = FileManager.default
+        let copies = root.appendingPathComponent("CorpusExtensions", isDirectory: true)
+        // Chromium writes unpacked metadata. Never let it touch the bundle or
+        // user-selected originals, or trust a copy left by a previous launch.
+        if files.fileExists(atPath: copies.path) { try files.removeItem(at: copies) }
+        var startup = Self(requested: approvals)
+        guard !approvals.isEmpty else { return startup }
+        try files.createDirectory(at: copies, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let directory = copies.resolvingSymlinksInPath()
+        guard !directory.path.contains(",") else {
+            for record in approvals {
+                startup.issues[record.source] = "The Chromium data path contains a comma and cannot be used for extensions."
+            }
+            return startup
+        }
+        for approval in approvals {
+            let staging = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            do {
+                let package = try ExtensionDiscovery.read(approval.source, copyingTo: staging)
+                guard package.approval == approval else {
+                    throw WorkspaceError("Files changed. Review this extension again before it can load.")
+                }
+                // Only use our own computed digest as a path component. A new
+                // keyless package gets a new Chromium origin and separate data.
+                let destination = directory.appendingPathComponent(package.approval.digest, isDirectory: true)
+                try files.moveItem(at: staging, to: destination)
+                startup.paths.append(destination.path)
+                if let action = ExtensionAction(package, directory: destination) { startup.actions.append(action) }
+            } catch {
+                try? files.removeItem(at: staging)
+                startup.issues[approval.source] = error.localizedDescription
+            }
+        }
+        return startup
+    }
 }
 
-@available(macOS 15.4, *)
 @MainActor @Observable
-final class ExtensionHost: NSObject, BrowserExtensions {
-    let controller: WKWebExtensionController
-    let window = ExtensionWindow()
-    private let approvals: ExtensionApprovals
-    private(set) var packages: [ExtensionPackage] = []
-    private(set) var loaded: [String: WKWebExtensionContext] = [:]
-    private(set) var issues: [String] = []
-    private(set) var reviewNeeded = Set<String>()
-    private(set) var scanning = false
-    @ObservationIgnored private var scan: Task<Void, Never>?
-    @ObservationIgnored private var startups: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var didScan = false
-    @ObservationIgnored private var stopped = false
-    @ObservationIgnored var openWebTab: ((URL) -> WKWebView?)?
-    @ObservationIgnored var optionsPanel: NSPanel?
-    @ObservationIgnored var popup: NSPopover?
-    @ObservationIgnored var pendingAction: WKWebExtensionContext?
-    @ObservationIgnored weak var pendingToolbarItem: NSToolbarItem?
-    @ObservationIgnored var onActionsChanged: (() -> Void)?
+final class ExtensionHost {
+    private static var startup = ExtensionStartup()
+    #if PROTON_PASS_SMOKE
+    static private(set) var markerPopup = ""
+    #endif
 
-    init(profile: UUID, store: WKWebsiteDataStore, defaults: UserDefaults) {
-        precondition(profile != BrowserProfile.ephemeral.id)
-        approvals = ExtensionApprovals(profile: profile, defaults: defaults)
-        // WebKit traps on the all-zero UUID Corpus uses for the default
-        // profile. Mirror BrowserContext's choice of persistent website store.
-        let configuration: WKWebExtensionController.Configuration = profile == BrowserProfile.standard.id
-            ? .default()
-            : .init(identifier: profile)
-        configuration.defaultWebsiteDataStore = store
-        controller = WKWebExtensionController(configuration: configuration)
-        super.init()
-        controller.delegate = self
+    static func startupPaths(root: URL, defaults: UserDefaults, testing: Bool) throws -> [String] {
+        startup = ExtensionStartup()
+        let records: [ExtensionApproval]
+        if testing {
+            #if PROTON_PASS_SMOKE
+            records = [.init(source: .protonPass, name: "Proton Pass", digest: ExtensionDiscovery.protonDigest)]
+            #else
+            records = []
+            #endif
+        } else {
+            records = ExtensionApproval.read(from: defaults)
+        }
+        startup = try ExtensionStartup.prepare(root: root, approvals: records)
+        #if PROTON_PASS_SMOKE
+        if testing {
+            // A harmless localhost-only marker checks *actual* renderer
+            // injection and profile isolation, not just toolbar visibility.
+            let marker = root.appendingPathComponent("Marker")
+            try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+            let manifest = """
+            {"manifest_version":3,"name":"CorpusLab test","version":"1",
+             "content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["marker.js"],"run_at":"document_end"}]}
+            """
+            try Data(manifest.utf8).write(to: marker.appendingPathComponent("manifest.json"))
+            try Data("document.documentElement.dataset.labMarker = 'present'".utf8)
+                .write(to: marker.appendingPathComponent("marker.js"))
+            // Exercise the same Chrome API used by Proton to open its account
+            // page, without accessing a real account or contacting Proton.
+            let script = """
+            const port = Number(location.search.slice(1));
+            if (port > 0) chrome.tabs.create({url: 'http://127.0.0.1:' + port + '/test-account'});
+            """
+            try Data(script.utf8).write(to: marker.appendingPathComponent("popup.js"))
+            try Data("<script src=popup.js></script>".utf8).write(to: marker.appendingPathComponent("popup.html"))
+            let path = marker.resolvingSymlinksInPath().path
+            let id = ExtensionDiscovery.identifier(for: Data(path.utf8))
+            markerPopup = "chrome-extension://\(id)/popup.html"
+            return startup.paths + [path]
+        }
+        #endif
+        return startup.paths
     }
 
-    func configure(_ configuration: WKWebViewConfiguration) {
-        configuration.webExtensionController = controller
+    private let store: ChromiumProfile
+    private let defaults: UserDefaults
+    private let session: ExtensionStartup
+    private(set) var approvals: [ExtensionApproval]
+    private weak var active: BrowserView?
+    private(set) var popup: ExtensionPopup?
+    private var stopped = false
+
+    init(store: ChromiumProfile, defaults: UserDefaults) {
+        self.store = store
+        self.defaults = defaults
+        session = Self.startup
+        approvals = ExtensionApproval.read(from: defaults)
     }
 
-    // Only users who enabled extensions pay discovery cost at first load.
-    // Concurrent first navigations in a split share a single verification.
-    func prepare() async {
-        if !didScan, approvals.hasEnabled { await refresh() }
-        for task in startups.values { await task.value }
+    var actions: [ExtensionAction] { active == nil ? [] : session.actions }
+    var needsRestart: Bool { approvals != session.requested }
+
+    func issue(for record: ExtensionApproval) -> String? {
+        session.requested.contains(record) ? session.issues[record.source] : nil
     }
 
-    func prepareActionsIfNeeded() {
-        // A newly focused profile may only have a blank tab. Don't wait for
-        // its first navigation to make previously approved actions available.
-        guard !didScan, approvals.hasEnabled else { return }
-        Task { [weak self] in await self?.prepare() }
+    func approve(_ package: ExtensionPackage) throws {
+        var next = approvals.filter { $0.source != package.id }
+        guard !next.contains(where: { $0.digest == package.approval.digest }) else {
+            throw WorkspaceError("This extension is already approved from another folder.")
+        }
+        next.append(package.approval)
+        try ExtensionApproval.save(next, to: defaults)
+        approvals = next
+    }
+
+    func disable(_ source: ExtensionSource) throws {
+        let next = approvals.filter { $0.source != source }
+        try ExtensionApproval.save(next, to: defaults)
+        approvals = next
+    }
+
+    func focus(_ view: BrowserView?) {
+        guard !stopped else { return }
+        if view == nil || view !== active { popup?.dismiss() }
+        if view !== active { refreshIfEnabled() }
+        active = view
     }
 
     func refreshIfEnabled() {
-        guard approvals.hasEnabled, !scanning, !stopped else { return }
-        Task { [weak self] in await self?.refresh() }
-    }
-
-    func refresh() async {
-        guard !stopped else { return }
-        if let scan { await scan.value; return }
-        scanning = true
-        let task = Task { [weak self] in
-            let result = await ExtensionDiscovery.scan()
-            var issues = result.issues
-            var verified: [ExtensionPackage] = []
-            let grouped = Dictionary(grouping: result.installations, by: \.identifier)
-            let current = self?.packages ?? []
-            for (id, items) in grouped {
-                guard !Task.isCancelled else { return }
-                guard items.count == 1, let installation = items.first else {
-                    issues.append("\(id): multiple installed copies. Remove duplicates and scan again.")
-                    continue
-                }
-                // The scan has already rechecked the full signature. Reuse
-                // WebKit metadata only for identical, unchanged code.
-                if let existing = current.first(where: { $0.installation == installation }) {
-                    verified.append(existing)
-                    continue
-                }
-                do { verified.append(try await ExtensionPackage.read(installation)) }
-                catch { issues.append("\(id): \(error.localizedDescription)") }
-            }
-            guard !Task.isCancelled, let self, !self.stopped else { return }
-            self.reconcile(verified, issues: issues)
-        }
-        scan = task
-        await task.value
-        scanning = false
-        scan = nil
-    }
-
-    /// The scanner only supplies verified bundles. An update never inherits
-    /// another team's grants, and a narrower update ratchets access down.
-    func reconcile(_ verified: [ExtensionPackage], issues: [String]) {
-        guard !stopped else { return }
-        didScan = true
-        self.issues = issues
-        reviewNeeded.removeAll()
-        let previous = Dictionary(uniqueKeysWithValues: packages.map { ($0.id, $0.installation) })
-        packages = verified.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        for (id, approval) in approvals.records where approval.enabled {
-            do {
-                guard let package = verified.first(where: { $0.id == id }) else {
-                    try disable(id)
-                    self.issues.append("\(id): disabled because its installation could not be verified.")
-                    continue
-                }
-                guard approval.permits(package.installation, access: package.access) else {
-                    try unload(id)
-                    reviewNeeded.insert(id)
-                    continue
-                }
-                if previous[id] == package.installation, loaded[id] != nil { continue }
-                try unload(id)
-                try load(package, approval: package.approval(previous: approval))
-            } catch {
-                approvals.disable(id)
-                self.issues.append("\(id): \(error.localizedDescription)")
-            }
-        }
-    }
-
-    func enable(_ package: ExtensionPackage) async throws {
-        try await package.revalidate()
-        guard !stopped, !scanning, loaded[package.id] == nil,
-              packages.contains(where: { $0.installation == package.installation && $0.access == package.access })
-        else { throw WorkspaceError("The installed extensions changed. Review the current list and try again.") }
-        try load(package, approval: package.approval(previous: approvals.records[package.id]))
-        reviewNeeded.remove(package.id)
-        await startups[package.id]?.value
-    }
-
-    private func load(_ package: ExtensionPackage, approval: ExtensionApproval) throws {
-        guard approval.permits(package.installation, access: package.access) else {
-            throw WorkspaceError("The extension needs permission review.")
-        }
-        let bundle = package.extensionBundle
-        let context = WKWebExtensionContext(for: bundle)
-        // Keep the extension's page origin random per profile, independently
-        // of the public, signed identity used for runtime.sendMessage.
-        context.uniqueIdentifier = approval.usesSafariIdentifier == true ? package.safariIdentifier : approval.origin.uuidString
-        context.baseURL = URL(string: "webkit-extension://\(approval.origin.uuidString.lowercased())/")!
-        context.hasAccessToPrivateData = false
-        context.unsupportedAPIs = ["browser.runtime.sendNativeMessage", "browser.runtime.connectNative"]
-        context.deniedPermissions = [.nativeMessaging: .distantFuture]
-        context.grantedPermissions = Dictionary(uniqueKeysWithValues: package.permissions.map { ($0, .distantFuture) })
-        context.grantedPermissionMatchPatterns = Dictionary(uniqueKeysWithValues: package.sites.map { ($0, .distantFuture) })
-        try controller.load(context)
-        loaded[package.id] = context
-        approvals.save(approval)
-        onActionsChanged?()
-
-        // Register external listeners before the first page sends a message.
-        // Each extension has its own startup; unrelated workers stay lazy.
-        if !package.messagingSites.isEmpty, bundle.hasBackgroundContent {
-            let id = package.id
-            startups[id] = Task { [weak self] in
-                guard !Task.isCancelled else { return }
-                do { try await context.loadBackgroundContent() }
-                catch {
-                    guard let self, self.loaded[id] === context else { return }
-                    self.issues.append("\(id) could not start: \(error.localizedDescription)")
-                    try? self.disable(id)
-                }
-                if self?.loaded[id] === context { self?.startups[id] = nil }
-            }
-        }
-    }
-
-    func disable(_ id: String) throws {
-        approvals.disable(id)
-        try unload(id)
-        reviewNeeded.remove(id)
-    }
-
-    private func unload(_ id: String) throws {
-        guard let context = loaded[id] else { return }
-        startups.removeValue(forKey: id)?.cancel()
-        dismissExtensionUI()
-        context.grantedPermissions = [:]
-        context.grantedPermissionMatchPatterns = [:]
-        defer { refreshMessagingScripts() }
-        try controller.unload(context)
-        loaded[id] = nil
-        onActionsChanged?()
+        if !stopped { approvals = ExtensionApproval.read(from: defaults) }
     }
 
     func shutdown() {
+        popup?.dismiss()
         stopped = true
-        openWebTab = nil
-        scan?.cancel()
-        dismissExtensionUI()
-        for id in Array(loaded.keys) { try? unload(id) }
-        controller.delegate = nil
-        onActionsChanged = nil
+        active = nil
+    }
+
+    func performAction(_ id: String) {
+        guard let parent = active?.window, let action = actions.first(where: { $0.id == id }) else { return }
+        if let popup {
+            popup.dismiss()
+            if popup.action.id == id { return }
+        }
+        popup = ExtensionPopup(action: action, store: store, parent: parent) { [weak self] in self?.popup = nil }
+        if popup == nil {
+            NSApp.presentError(WorkspaceError("Could not open \(action.name) in Chromium."))
+        }
     }
 }

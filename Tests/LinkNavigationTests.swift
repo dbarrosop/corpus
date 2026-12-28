@@ -1,5 +1,4 @@
 import Network
-import WebKit
 import XCTest
 @testable import Corpus
 
@@ -23,12 +22,12 @@ final class LinkNavigationTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(source.webView))
 
         func click(_ path: String, flags: NSEvent.ModifierFlags = .command, target: String = "_self") async throws {
-            // WebKit only propagates modifiers from native events to the navigation action.
+            // Chromium only propagates modifiers from native events to the navigation action.
             window.layoutIfNeeded()
             let view = source.webView
             _ = try await view.evaluateJavaScript("""
                 document.body.innerHTML = '<a style="position:fixed;inset:0" target="\(target)" href="\(path)">Link</a>';
-                document.body.offsetWidth;
+                new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
                 """)
             try clickCenter(of: view, flags: flags)
             for _ in 0..<100 where !model.session.panes.contains(where: { $0.content.pageURL?.path == path }) {
@@ -44,7 +43,7 @@ final class LinkNavigationTests: XCTestCase {
         XCTAssertEqual(model.session.tab?.id, opener.id)
         XCTAssertTrue(model.browser === source)
         XCTAssertTrue(model.zoomed)
-        XCTAssertTrue(window.firstResponder === source.webView)
+        XCTAssertTrue((window.firstResponder as? NSView)?.isDescendant(of: source.webView) == true)
         XCTAssertEqual(source.webView.url?.path, "/opener")
 
         try await click("/another", target: "_blank")
@@ -90,9 +89,9 @@ final class LinkNavigationTests: XCTestCase {
         _ = try await opener.webView.evaluateJavaScript("""
             document.body.innerHTML = '<button style="position:fixed;inset:0">Open</button>';
             document.querySelector("button").onclick = () => window.open("/popup");
-            document.body.offsetWidth;
+            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
             """)
-        try clickCenter(of: opener.webView, flags: .command, throughWindow: true)
+        try clickCenter(of: opener.webView, flags: .command)
         for _ in 0..<100 where model.session.workspace.tabs.count == 1 {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -101,7 +100,7 @@ final class LinkNavigationTests: XCTestCase {
         try await waitForLoad(popup, path: "/popup")
         XCTAssertTrue(popup.isPopup)
         XCTAssertTrue(model.browser === opener)
-        XCTAssertTrue(window.firstResponder === opener.webView)
+        XCTAssertTrue((window.firstResponder as? NSView)?.isDescendant(of: opener.webView) == true)
         let connected = try await popup.webView.evaluateJavaScript("!!window.opener")
         XCTAssertEqual(connected as? Bool, true)
     }
@@ -129,12 +128,13 @@ final class LinkNavigationTests: XCTestCase {
             """)
         XCTAssertEqual(scroll as? Int, 900)
 
-        // Catch transient changes even if WebKit coalesces the DOM resize events.
+        // Catch transient changes even if Chromium coalesces the DOM resize events.
         let size = view.frame.size
         view.postsFrameChangedNotifications = true
+        let verifyFrame: @MainActor @Sendable () -> Void = { XCTAssertEqual(view.frame.size, size) }
         let observer = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification,
                                                                object: view, queue: nil) { _ in
-            MainActor.assumeIsolated { XCTAssertEqual(view.frame.size, size) }
+            MainActor.assumeIsolated { verifyFrame() }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
         source.onOpen?(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/child")), .backgroundTab)
@@ -189,16 +189,14 @@ final class LinkNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func clickCenter(of view: WKWebView, flags: NSEvent.ModifierFlags, throughWindow: Bool = false) throws {
+    private func clickCenter(of view: BrowserView, flags: NSEvent.ModifierFlags) throws {
         let window = try XCTUnwrap(view.window)
         let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-            if throughWindow { window.sendEvent(event) }
-            else if type == .leftMouseDown { view.mouseDown(with: event) }
-            else { view.mouseUp(with: event) }
+            window.sendEvent(event)
         }
     }
 

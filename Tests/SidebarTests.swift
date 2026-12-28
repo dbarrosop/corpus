@@ -1,7 +1,6 @@
 import AppKit
 import CoreTransferable
 import UniformTypeIdentifiers
-import WebKit
 import XCTest
 @testable import Corpus
 

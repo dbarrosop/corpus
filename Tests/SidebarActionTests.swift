@@ -1,4 +1,3 @@
-import WebKit
 import XCTest
 @testable import Corpus
 

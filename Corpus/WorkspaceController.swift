@@ -1,6 +1,5 @@
 import AppKit
 import Observation
-import WebKit
 
 enum TerminalAlert: Equatable {
     case notification
@@ -76,8 +75,8 @@ final class WorkspaceController {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var trimTask: Task<Void, Never>?
     @ObservationIgnored private var pressure: DispatchSourceMemoryPressure?
-    // Opaque, possibly sensitive WKWebView state never enters Session or SQLite.
-    private var sleeping: [UUID: Any] = [:]
+    // Opaque, possibly sensitive BrowserView state never enters Session or SQLite.
+    private var sleeping: [UUID: BrowserView.Restorable] = [:]
     private(set) var lastHibernationSkips: [HibernationBlock: Int]?
     var sleepingCount: Int { sleeping.count }
     func isSleeping(_ tab: Tab) -> Bool { sleeping[tab.focus] != nil }
@@ -141,13 +140,6 @@ final class WorkspaceController {
     func context(for profile: BrowserProfile) -> BrowserContext {
         if let context = contexts[profile.id] { return context }
         let context = BrowserContext(profile, extensionDefaults: extensionDefaults)
-        if #available(macOS 15.4, *), let host = context.extensions as? ExtensionHost {
-            host.openWebTab = { [weak self] url in
-                guard let self, self.profile.id == profile.id, self.browser != nil else { return nil }
-                self.newBrowser(url)
-                return self.browser?.webView
-            }
-        }
         contexts[profile.id] = context
         return context
     }
@@ -171,8 +163,7 @@ final class WorkspaceController {
         profiles[index] = value
         session.savedProfiles = profiles
         for case let .browser(browser) in live.values where browser.context === context {
-            if !value.askCamera { await browser.webView.setCameraCaptureState(.none) }
-            if !value.askMicrophone { await browser.webView.setMicrophoneCaptureState(.none) }
+            browser.stopCapture(camera: !value.askCamera, microphone: !value.askMicrophone)
         }
         onUpdate?(.sidebar)
     }
@@ -245,12 +236,12 @@ final class WorkspaceController {
     }
 
     @discardableResult
-    private func insertBrowserTab(_ url: URL?, inBackground: Bool, popup: WKWebViewConfiguration? = nil) -> WKWebView? {
+    private func insertBrowserTab(_ url: URL?, inBackground: Bool, popup: Bool = false) -> BrowserView? {
         let opener = session.tab?.id
         let tab = Tab(.browser(url))
         session.workspace.insertAfterSelection(tab, select: !inBackground)
         let instance = makeLive(tab.current, popup: popup)
-        if popup != nil, case .browser(let child) = instance { child.openerTabID = opener }
+        if popup, case .browser(let child) = instance { child.openerTabID = opener }
         live[tab.focus] = instance
         if inBackground {
             // A background page needs a real viewport before its first layout,
@@ -261,10 +252,10 @@ final class WorkspaceController {
         } else {
             showSelection()
         }
-        return instance.view as? WKWebView
+        return instance.view as? BrowserView
     }
 
-    private func makeLive(_ pane: Pane, popup: WKWebViewConfiguration? = nil,
+    private func makeLive(_ pane: Pane, popup: Bool = false,
                           startup: TerminalStartup? = nil) -> LivePane {
         let id = pane.id
         let open: (URL, BrowserSession.LinkTarget) -> Void = { [weak self] url, target in
@@ -284,10 +275,10 @@ final class WorkspaceController {
             let browser = BrowserSession(url: state == nil ? url : nil, context: context, popup: popup,
                                          adaptiveDarkModeEnabled: adaptiveDarkModeDefault)
             browser.webView.pageZoom = Double(settings.pageZoom) / 100
-            browser.onPopup = { [weak self] config, inBackground in
+            browser.onPopup = { [weak self] inBackground in
                 guard let self, self.session.tab?.root.pane(id) != nil else { return nil }
                 if case .browser(let parent) = self.live[id] { parent.openedPopup = true }
-                return self.insertBrowserTab(nil, inBackground: inBackground, popup: config)
+                return self.insertBrowserTab(nil, inBackground: inBackground, popup: true)
             }
             browser.onClosePopup = { [weak self] in
                 DispatchQueue.main.async { self?.closePane(id, confirm: false) }
@@ -314,7 +305,10 @@ final class WorkspaceController {
                 }
                 if self.session.tab?.focus == id { self.onUpdate?(.status) }
             }
-            if let state { browser.webView.interactionState = state }
+            if let state {
+                browser.webView.restore(state)
+                browser.load(state.url)
+            }
             return .browser(browser)
         case let .terminal(directory):
             let start = startup ?? restoredTerminal(id)
@@ -836,7 +830,7 @@ final class WorkspaceController {
         }
     }
 
-    // A same-document navigation can update WebKit's URL just before quit,
+    // A same-document navigation can update Chromium's URL just before quit,
     // before the coalesced onChange runs. Leave dormant panes untouched.
     private var sessionForSaving: Session {
         var copy = session
@@ -991,7 +985,7 @@ extension WorkspaceController {
               browser.lastVisible == candidate.lastVisible else { return nil }
         if let block = browser.hibernationBlock { return block }
         guard !hasActiveDownloads else { return .download }
-        guard let state = browser.webView.interactionState else { return .unavailable }
+        guard let state = browser.webView.saveHistory(scroll: browser.hibernationScroll) else { return .unavailable }
         sleeping[id] = state
         live.removeValue(forKey: id)?.close()
         return nil

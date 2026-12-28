@@ -1,6 +1,6 @@
 import Foundation
 
-/// A missing value means WebKit did not expose it, not a zero-byte GET.
+/// A missing value means Chromium did not expose it, not a zero-byte GET.
 struct NetworkEntry: Identifiable {
     let id = UUID()
     var url: URL
@@ -24,11 +24,11 @@ struct NetworkEntry: Identifiable {
 
     func missingBody(response: Bool) -> String {
         guard category == "Fetch/XHR" else {
-            return "This is a browser-managed \(type) load. WebKit did not expose this body. Use Safari Web Inspector for this resource."
+            return "This is a browser-managed \(type) load. Chromium did not expose this body."
         }
         guard apiID != nil else {
             if wasObservedDuringCapture {
-                return "WebKit reported timing only. The request may have used a worker or a cached API. Reload the page and try again."
+                return "Chromium reported timing only. The request may have used a worker or a cached API. Reload the page and try again."
             }
             return "This request predates capture. Repeat the action or reload the page to capture a new request."
         }
@@ -39,14 +39,14 @@ struct NetworkEntry: Identifiable {
             switch previewState {
             case "reading": return "Reading the response…"
             case "empty": return "This response has no body."
-            case "opaque": return "WebKit returned an opaque response. The page cannot read its body."
+            case "opaque": return "Chromium returned an opaque response. The page cannot read its body."
             default: return "The browser did not provide a readable response body."
             }
         }
         if method == "GET" || method == "HEAD" || payloadState == "empty" { return "This request has no payload." }
         if payloadState == "reading" { return "Reading the request body…" }
         if payloadState == "stream" { return "The page supplied a live upload stream." }
-        return "WebKit did not provide the request body."
+        return "Chromium did not provide the request body."
     }
     var redirects: [URL] = []
 

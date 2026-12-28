@@ -290,7 +290,7 @@ final class CommandPalette: NSPanel, NSTextFieldDelegate, NSOutlineViewDataSourc
     }
 
     override func sendEvent(_ event: NSEvent) {
-        // WebKit can return an unconsumed key down to the new key window.
+        // Chromium can return an unconsumed key down to the new key window.
         // Ignore only the Escape we sent to the page, never the user's next key.
         if event === (parent as? WorkspaceWindow)?.pageEscape { return }
         super.sendEvent(event)

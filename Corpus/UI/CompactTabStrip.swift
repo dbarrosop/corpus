@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 
 /// Editing overlays the strip, never changing which tabs fit or where they sit.
 struct CompactTabLayout {

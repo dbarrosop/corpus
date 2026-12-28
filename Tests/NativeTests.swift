@@ -1,6 +1,5 @@
 import AppKit
 import GhosttyKit
-import WebKit
 import XCTest
 @testable import Corpus
 

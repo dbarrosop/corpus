@@ -48,7 +48,7 @@ struct SettingsView: View {
                         Toggle("Suggest open tabs, bookmarks and history", isOn: $settings.suggestHistory)
                         if AdaptiveDarkMode.isSupported {
                             Toggle("Adaptive Dark Mode", isOn: $settings.adaptiveDarkMode)
-                            Text("Darken light websites when Corpus is dark. Use the moon button or ⇧⌘L to toggle it for the current site.")
+                            Text("Darken light websites when CorpusLab is dark. Use the moon button or ⇧⌘L to toggle it for the current site.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Picker("Page zoom", selection: $settings.pageZoom) {
@@ -86,7 +86,7 @@ struct SettingsView: View {
                                 }
                             }
                         }
-                        Text("Counts cover all non-private profiles. Hibernation releases the web view, but WebKit may keep processes around for reuse.")
+                        Text("Counts cover all non-private profiles. Hibernation releases the web view, but Chromium may keep processes around for reuse.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -99,16 +99,12 @@ struct SettingsView: View {
                 PermissionSettings()
             }
             SwiftUI.Tab("Extensions", systemImage: "puzzlepiece.extension", value: .extensions) {
-                if #available(macOS 15.4, *) {
-                    if model.profile.isPrivate {
-                        Text("Extensions are off in private browsing. Switch to a regular profile to manage extensions.")
-                    } else if let host = model.context(for: model.profile).extensions as? ExtensionHost {
-                        ExtensionSettings(host: host, profile: model.profile).id(model.profile.id)
-                    } else {
-                        Text("Extensions are unavailable in this session.")
-                    }
+                if model.profile.isPrivate {
+                    Text("Extensions are off in private browsing. Switch to a regular profile to manage them.")
+                } else if let host = model.context(for: model.profile).extensions {
+                    ExtensionSettings(host: host, profile: model.profile)
                 } else {
-                    Text("Web extensions require macOS 15.4 or later.")
+                    Text("Extensions are unavailable in this session.")
                 }
             }
         }
@@ -126,7 +122,7 @@ private struct DefaultBrowserSetting: View {
     var body: some View {
         LabeledContent("Default web browser") {
             if isDefault {
-                Text("Corpus")
+                Text("CorpusLab")
             } else {
                 Button("Make Default…") {
                     Task { await requestDefault() }

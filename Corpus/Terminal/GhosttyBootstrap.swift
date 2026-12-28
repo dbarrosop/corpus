@@ -1,7 +1,7 @@
 import Foundation
 import GhosttyKit
 
-// Initialize before WebKit or the UI starts background work. Never interpret
+// Initialize before Chromium or the UI starts background work. Never interpret
 // command-line arguments as Ghostty CLI actions or as terminal commands.
 @MainActor
 enum GhosttyBootstrap {

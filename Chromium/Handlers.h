@@ -29,7 +29,7 @@ typedef void (^ChromiumDialogReply)(BOOL accepted, NSString *input);
 typedef void (^ChromiumFilesReply)(NSArray<NSString *> *paths);
 
 #define CORPUS_HANDLER_PROPERTIES \
-@property(nonatomic, copy, nullable) void (^beginDownload)(ChromiumDownload *, NSString *); \
+@property(nonatomic, copy, nullable) void (^beginDownload)(ChromiumDownload *, NSString *name, NSString *source, NSString *mimeType); \
 @property(nonatomic, copy, nullable) void (^authenticate)(NSString *, NSString *, NSInteger, ChromiumAuthReply); \
 @property(nonatomic, copy, nullable) void (^requestPermission)(NSString *, ChromiumPermission, uint64_t, ChromiumPermissionReply); \
 @property(nonatomic, copy, nullable) void (^dismissPermission)(uint64_t); \

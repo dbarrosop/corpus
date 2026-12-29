@@ -10,10 +10,6 @@ dist=.build/cef/dist
 mkdir -p "$frameworks" "$resources"
 cp "$dist/LICENSE.txt" "$resources/CEF-LICENSE.txt"
 cp "$dist/CREDITS.html" "$resources/"
-rm -rf "$resources/ProtonPass"
-if [[ $PROTON_PASS != 0 ]]; then
-    python3 Chromium/prepare_pass.py "$resources/ProtonPass"
-fi
 
 # The minimal distribution ships a flat framework. macOS signing requires
 # a versioned layout; replace just our own bundles on incremental builds.

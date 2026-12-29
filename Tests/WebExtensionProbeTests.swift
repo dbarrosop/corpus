@@ -25,7 +25,7 @@ final class WebExtensionProbeTests: XCTestCase {
     @MainActor
     func testToolbarPopupFitsTheToolbarDisplay() {
         let screen = CGRect(x: -1280, y: 120, width: 1280, height: 900)
-        let size = CGSize(width: 600, height: 430)
+        let size = CGSize(width: 800, height: 600)
         let anchor = CGRect(x: -720, y: 950, width: 28, height: 24)
         let centered = ExtensionPopup.frame(below: anchor, size: size, screen: screen)
         XCTAssertEqual(centered.midX, anchor.midX)
@@ -36,22 +36,43 @@ final class WebExtensionProbeTests: XCTestCase {
             XCTAssertTrue(screen.insetBy(dx: 6, dy: 6).contains(frame))
             XCTAssertEqual(frame.size, size)
         }
+        let compact = CGRect(x: 0, y: 0, width: 440, height: 600)
+        XCTAssertEqual(ExtensionPopup.frame(below: anchor, size: size, screen: compact), compact.insetBy(dx: 6, dy: 6))
+    }
+
+    func testObsoleteSourcesDoNotHideOtherInstallations() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let folder = try ExtensionDiscovery.read(.folder(source)).approval
+        let store = ExtensionApproval(source: .webStore(String(repeating: "b", count: 32)),
+                                      name: "Test", digest: "digest", disabled: true)
+        let encoded = try JSONEncoder().encode([folder, store])
+        var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+        entries.insert(["source": ["retired": [:]], "name": "Old", "digest": "old"], at: 1)
+        defaults.set(try JSONSerialization.data(withJSONObject: entries), forKey: "ChromiumExtensions.approvals.v1")
+        let records = ExtensionApproval.read(from: defaults)
+        XCTAssertEqual(records, [folder, store])
+        let startup = try ExtensionStartup.prepare(root: cef, approvals: records)
+        XCTAssertEqual(startup.requested, [folder])
+        XCTAssertEqual(startup.actions.map(\.name), ["Example"])
     }
 
     @MainActor
-    func testApprovalIsExplicitForRegularProfilesAndDeferredUntilRestart() throws {
+    func testApprovalIsExplicitForRegularProfilesAndDeferredUntilRestart() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let package = try ExtensionDiscovery.read(.folder(source))
         let id = BrowserProfile.standard.id
         defaults.set(try JSONEncoder().encode([package.approval]), forKey: "WebExtensions.approvals.v1.\(id.uuidString)")
-        let host = try XCTUnwrap(BrowserContext(.standard, extensionDefaults: defaults).extensions)
+        let context = BrowserContext(.standard, extensionDefaults: defaults)
+        XCTAssertNotNil(context.extensions)
+        let host = ExtensionHost(store: context.store, defaults: defaults, session: try ExtensionStartup.prepare(root: cef, approvals: []))
         defer { host.shutdown() }
         XCTAssertTrue(host.approvals.isEmpty)
         XCTAssertTrue(try ExtensionStartup.prepare(root: cef, approvals: host.approvals).paths.isEmpty)
         XCTAssertNil(BrowserContext(.ephemeral, extensionDefaults: defaults).extensions)
         let other = BrowserProfile(id: UUID(), name: "Other")
         XCTAssertNotNil(BrowserContext(other, extensionDefaults: defaults).extensions)
-        try host.approve(package)
+        let candidate = try await host.library.review(.folder(source))
+        try host.approve(candidate)
         XCTAssertTrue(host.needsRestart)
         XCTAssertTrue(host.actions.isEmpty)
         let startup = try ExtensionStartup.prepare(root: cef, approvals: ExtensionApproval.read(from: defaults))
@@ -61,14 +82,127 @@ final class WebExtensionProbeTests: XCTestCase {
         XCTAssertTrue(path.hasPrefix(cef.resolvingSymlinksInPath().path + "/"))
         XCTAssertFalse(path.contains(","))
         let action = try XCTUnwrap(startup.actions.first)
-        XCTAssertFalse(action.isProtonPass)
+        XCTAssertEqual(action.name, "Example")
         XCTAssertEqual(action.id.count, 32)
         XCTAssertEqual(action.url, "chrome-extension://\(action.id)/popup.html")
-        try host.disable(package.id)
+        let installed = try XCTUnwrap(host.approvals.first)
+        try host.setEnabled(false, for: installed)
+        XCTAssertFalse(try XCTUnwrap(host.approvals.first).enabled)
+        XCTAssertFalse(host.needsRestart, "Canceling a pending activation should not require restart")
         XCTAssertTrue(files.fileExists(atPath: path), "Disabling must leave this process’s copy intact")
         let next = try ExtensionStartup.prepare(root: cef, approvals: ExtensionApproval.read(from: defaults))
         XCTAssertTrue(next.paths.isEmpty)
         XCTAssertFalse(files.fileExists(atPath: path))
+        try host.remove(try XCTUnwrap(host.approvals.first))
+    }
+
+    @MainActor
+    func testUpdateKeepsIdentityAndOnlyChangesTheNextLaunch() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let session = try ExtensionStartup.prepare(root: cef, approvals: [])
+        let host = ExtensionHost(store: BrowserContext(.standard).store, defaults: defaults, session: session)
+        defer { host.shutdown() }
+        let folder = ExtensionSource.folder(source)
+        let first = try await host.library.review(folder)
+        try host.approve(first)
+        let old = try XCTUnwrap(host.approvals.first)
+        let stored = host.library.location(try XCTUnwrap(old.snapshot))
+        let v1 = try ExtensionStartup.prepare(root: cef, approvals: [old])
+        let runtime = URL(fileURLWithPath: try XCTUnwrap(v1.paths.first))
+        let popup = source.appendingPathComponent("popup.html")
+        try Data("changed".utf8).write(to: popup)
+        let manifest = #"{"manifest_version":3,"name":"Example","version":"2","permissions":["history"],"action":{"default_popup":"popup.html"}}"#
+        try Data(manifest.utf8).write(to: source.appendingPathComponent("manifest.json"))
+
+        // Cancel a review. Neither the saved package nor the startup copy changes.
+        var canceled: ExtensionCandidate? = try await host.library.review(folder)
+        let scratch = try XCTUnwrap(canceled?.draft.directory)
+        canceled = nil
+        XCTAssertFalse(files.fileExists(atPath: scratch.path))
+        XCTAssertEqual(ExtensionApproval.read(from: defaults), [old])
+        XCTAssertEqual(try ExtensionStartup.prepare(root: cef, approvals: [old]).paths, v1.paths)
+        let update = try await host.library.review(folder)
+        XCTAssertTrue(try update.isUpdate(to: old))
+        XCTAssertEqual(update.package.approval.access, ["Permission: history"])
+        try Data("unreviewed".utf8).write(to: popup)
+        try host.approve(update, replacing: old)
+        let installed = try XCTUnwrap(host.approvals.first)
+        XCTAssertEqual(installed.version, "2")
+        XCTAssertFalse(files.fileExists(atPath: stored.path))
+        XCTAssertEqual(try String(contentsOf: runtime.appendingPathComponent("popup.html"), encoding: .utf8), "<title>Example</title>")
+        let v2 = try ExtensionStartup.prepare(root: cef, approvals: ExtensionApproval.read(from: defaults))
+        XCTAssertEqual(v2.paths, v1.paths)
+        XCTAssertEqual(v2.actions.first?.id, v1.actions.first?.id)
+        XCTAssertEqual(try String(contentsOf: runtime.appendingPathComponent("popup.html"), encoding: .utf8), "changed")
+
+        let updated = host.library.location(try XCTUnwrap(installed.snapshot))
+        try Data().write(to: updated.appendingPathComponent("extra"))
+        let invalid = try ExtensionStartup.prepare(root: cef, approvals: host.approvals)
+        XCTAssertTrue(invalid.paths.isEmpty)
+        XCTAssertNotNil(invalid.issues[folder])
+        let repairHost = ExtensionHost(store: BrowserContext(.standard).store, defaults: defaults, session: invalid)
+        defer { repairHost.shutdown() }
+        try Data("changed".utf8).write(to: popup)
+        let repair = try await repairHost.library.review(folder)
+        XCTAssertTrue(try repairHost.shouldReview(repair, replacing: installed))
+        try repairHost.approve(repair, replacing: installed)
+        XCTAssertFalse(files.fileExists(atPath: updated.path))
+        let replacement = try XCTUnwrap(repairHost.approvals.first)
+        let repaired = try ExtensionStartup.prepare(root: cef, approvals: [replacement])
+        XCTAssertEqual(repaired.paths, v1.paths)
+        try repairHost.remove(replacement)
+        XCTAssertTrue(ExtensionApproval.read(from: defaults).isEmpty)
+        let removed = host.library.location(try XCTUnwrap(replacement.snapshot))
+        XCTAssertFalse(files.fileExists(atPath: removed.path))
+        XCTAssertTrue(files.fileExists(atPath: popup.path))
+    }
+
+    @MainActor
+    func testPreManagerApprovalsKeepTheirOriginalPathOnUpdate() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let sourceID = ExtensionSource.folder(source)
+        let original = try ExtensionDiscovery.read(sourceID)
+        let legacy = ExtensionApproval(source: sourceID, name: original.approval.name, digest: original.approval.digest)
+        try ExtensionApproval.save([legacy], to: defaults)
+        let startup = try ExtensionStartup.prepare(root: cef, approvals: [legacy])
+        let host = ExtensionHost(store: BrowserContext(.standard).store, defaults: defaults, session: startup)
+        defer { host.shutdown() }
+        XCTAssertFalse(host.needsRestart)
+        let current = try XCTUnwrap(host.approvals.first)
+        XCTAssertEqual(current.version, "1")
+        try Data("New contents".utf8).write(to: source.appendingPathComponent("popup.html"))
+        let candidate = try await host.library.review(sourceID)
+        try host.approve(candidate, replacing: current)
+        XCTAssertTrue(host.needsRestart)
+        let next = try ExtensionStartup.prepare(root: cef, approvals: host.approvals)
+        XCTAssertEqual(next.paths, startup.paths)
+        XCTAssertEqual(next.actions.first?.id, startup.actions.first?.id)
+    }
+
+    func testTabAdapterIsStagedOnlyForApprovedPopups() throws {
+        let popup = try ExtensionDiscovery.read(.folder(source)).approval
+        let enabled = try ExtensionStartup.prepare(root: cef, approvals: [popup])
+        let bridge = try XCTUnwrap(enabled.tabBridge)
+        XCTAssertFalse(enabled.paths.contains(bridge.path))
+        XCTAssertEqual(enabled.requested, [popup])
+        let manifest = try Data(contentsOf: bridge.appendingPathComponent("manifest.json"))
+        let adapter = try JSONDecoder().decode(ExtensionManifest.self, from: manifest)
+        XCTAssertNil(adapter.permissions)
+        XCTAssertNil(adapter.hostPermissions)
+        XCTAssertNil(adapter.externallyConnectable)
+        XCTAssertEqual(adapter.contentScripts?.first?.matches, ["http://*/*", "https://*/*"])
+
+        var disabled = popup
+        disabled.disabled = true
+        XCTAssertNil(try ExtensionStartup.prepare(root: cef, approvals: [disabled]).tabBridge)
+        XCTAssertFalse(files.fileExists(atPath: bridge.path))
+
+        try Data(#"{"manifest_version":3,"name":"No popup","version":"1"}"#.utf8)
+            .write(to: source.appendingPathComponent("manifest.json"))
+        let background = try ExtensionDiscovery.read(.folder(source)).approval
+        let withoutPopup = try ExtensionStartup.prepare(root: cef, approvals: [background])
+        XCTAssertEqual(withoutPopup.paths.count, 1)
+        XCTAssertNil(withoutPopup.tabBridge)
     }
 
     func testCopiesAreRebuiltAndChangesFailClosedWithoutMutatingSource() throws {
@@ -92,10 +226,9 @@ final class WebExtensionProbeTests: XCTestCase {
         XCTAssertTrue(rejected.issues[approval.source]?.contains("comma") == true)
     }
 
-    #if !PROTON_PASS_SMOKE
+    #if !EXTENSION_SMOKE
     @MainActor
     func testOrdinaryHostedTestsIgnorePersistedGrants() throws {
-        guard ProcessInfo.processInfo.environment["CORPUS_TEST_PASS"] != "1" else { throw XCTSkip() }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         try ExtensionApproval.save([ExtensionDiscovery.read(.folder(source)).approval], to: defaults)
         XCTAssertTrue(try ExtensionHost.startupPaths(root: cef, defaults: defaults, testing: true).isEmpty)

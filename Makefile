@@ -1,9 +1,8 @@
-PROTON_PASS ?= 1
-XCODE = xcodebuild -project Corpus.xcodeproj -scheme CorpusLab -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/DerivedData PROTON_PASS=$(PROTON_PASS)
+XCODE = xcodebuild -project Corpus.xcodeproj -scheme CorpusLab -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/DerivedData
 PRODUCTS = .build/DerivedData/Build/Products
 INSTALL_DIR ?= /Applications
 
-.PHONY: build setup run install test test-proton-pass
+.PHONY: build setup run install test test-extensions
 build: setup
 	$(XCODE) -configuration Debug build
 	codesign --verify --deep --strict "$(PRODUCTS)/Debug/CorpusLab.app"
@@ -39,6 +38,5 @@ test: setup
 	$(call run-tests)
 	CORPUS_TESTING=1 CORPUS_TEST_LIFECYCLE=1 python3 -c 'import subprocess, sys; subprocess.run([sys.argv[1]], check=True, timeout=30)' "$(PRODUCTS)/Debug/CorpusLab.app/Contents/MacOS/CorpusLab"
 
-test-proton-pass: setup
-	@test "$(PROTON_PASS)" != 0 || { echo 'test-proton-pass requires the bundled extension' >&2; exit 1; }
-	$(call run-tests,-only-testing:CorpusTests/ProtonPassSmokeTests 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$$(inherited) PROTON_PASS_SMOKE')
+test-extensions: setup
+	$(call run-tests,-only-testing:CorpusTests/ExtensionSmokeTests 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$$(inherited) EXTENSION_SMOKE')

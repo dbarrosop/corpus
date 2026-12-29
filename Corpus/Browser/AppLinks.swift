@@ -39,11 +39,16 @@ final class AppLinks {
         return scheme
     }
 
-    func request(_ url: URL, in view: BrowserView) {
-        guard let activation, activation.duration(to: .now) <= .seconds(2),
-              let scheme = Self.appScheme(for: url), let window = view.window,
-              let page = view.url, let host = page.host, BrowserPrompts.allowRequest(page, in: view) else { return }
+    func consumeActivation(within interval: Duration = .seconds(2)) -> Bool {
+        guard let activation, activation.duration(to: .now) <= interval else { return false }
         self.activation = nil
+        return true
+    }
+
+    func request(_ url: URL, in view: BrowserView) {
+        guard let scheme = Self.appScheme(for: url), let window = view.window,
+              let page = view.url, let host = page.host, BrowserPrompts.allowRequest(page, in: view),
+              consumeActivation() else { return }
 
         // The callback may contain a sign-in code. Never display it, log it or
         // include it in a lookup, and send it only to the app the user approved.

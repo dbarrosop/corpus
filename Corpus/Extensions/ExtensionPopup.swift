@@ -11,19 +11,19 @@ final class ExtensionPopup: NSObject {
     private var monitor: Any?
     private var onClose: (() -> Void)?
 
-    init?(action: ExtensionAction, store: ChromiumProfile, parent: NSWindow, onClose: @escaping () -> Void) {
+    init?(action: ExtensionAction, store: ChromiumProfile, parent: NSWindow, tabID: Int32? = nil, onClose: @escaping () -> Void) {
         let identifier = NSToolbarItem.Identifier("Extension.\(action.id)")
         let button = parent.toolbar?.visibleItems?.first { $0.itemIdentifier == identifier }?.view
-        // Menu/keyboard actions still work when the item is in toolbar overflow.
-        let anchor = button.flatMap { view in
-            view.window === parent ? view.convert(view.bounds, to: nil) : nil
-        } ?? NSRect(x: parent.contentLayoutRect.maxX - 20, y: parent.contentLayoutRect.maxY, width: 0, height: 0)
-        let screen = parent.screen?.visibleFrame ?? parent.frame
-        let target = parent.convertToScreen(anchor)
-        // The bundled Proton popup declares 600 x 430 CSS pixels.
-        let size = action.isProtonPass ? NSSize(width: 600, height: 430) : NSSize(width: 400, height: 540)
-        let frame = Self.frame(below: target, size: size, screen: screen)
-        guard let window = store.showExtension(action.url, in: parent, frame: frame) else { return nil }
+        // Chrome limits action popups to 800 × 600. Use that as a ceiling,
+        // not a preferred size: Blink measures the actual extension document.
+        let bounds = Self.frame(in: parent, button: button, size: NSSize(width: 800, height: 600))
+        guard let window = store.showExtension(action.url, in: parent, frame: bounds, tabID: tabID ?? -1,
+                                               resize: Self.resizeHandler(for: button)) else { return nil }
+        // A popup that fills the initial viewport may not trigger a resize.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak window] in
+            guard let window, window.parent != nil, window.alphaValue == 0 else { return }
+            window.alphaValue = 1
+        }
         self.window = window
         self.store = store
         self.action = action
@@ -46,6 +46,32 @@ final class ExtensionPopup: NSObject {
         }
     }
 
+    private static func resizeHandler(for button: NSView?) -> (NSWindow, NSSize) -> Void {
+        var pending: NSSize?
+        return { [weak button] window, size in
+            // Coalesce intermediate layouts without waiting indefinitely for
+            // an animated document to settle. Don't resize inside a CEF callback.
+            let scheduled = pending != nil
+            pending = size
+            guard !scheduled else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(40)) { [weak window, weak button] in
+                guard let window, let parent = window.parent, let size = pending else { return }
+                pending = nil
+                let frame = Self.frame(in: parent, button: button, size: size)
+                if window.frame != frame { window.setFrame(frame, display: true) }
+                window.alphaValue = 1
+            }
+        }
+    }
+
+    private static func frame(in parent: NSWindow, button: NSView?, size: NSSize) -> NSRect {
+        // Recompute the anchor on every layout, including toolbar overflow.
+        let anchor = button.flatMap { view in
+            view.window === parent ? view.convert(view.bounds, to: nil) : nil
+        } ?? NSRect(x: parent.contentLayoutRect.maxX - 20, y: parent.contentLayoutRect.maxY, width: 0, height: 0)
+        return frame(below: parent.convertToScreen(anchor), size: size, screen: parent.screen?.visibleFrame ?? parent.frame)
+    }
+
     static func frame(below anchor: NSRect, size: NSSize, screen: NSRect) -> NSRect {
         let area = screen.insetBy(dx: 6, dy: 6)
         let width = min(area.width, size.width), height = min(area.height, size.height)
@@ -56,10 +82,7 @@ final class ExtensionPopup: NSObject {
 
     private func handle(_ event: NSEvent) -> NSEvent? {
         if event.type == .keyDown {
-            let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
-            let toggle = action.isProtonPass && flags == [.command, .shift] &&
-                event.charactersIgnoringModifiers?.lowercased() == "x"
-            if event.keyCode == 53 || toggle {
+            if event.keyCode == 53 {
                 let parent = window.parent
                 dismiss()
                 parent?.makeKey()

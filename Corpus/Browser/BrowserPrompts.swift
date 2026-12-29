@@ -283,8 +283,11 @@ extension BrowserSession {
             guard let self else { return }
             stopCapture(camera: !context.profile.askCamera, microphone: !context.profile.askMicrophone)
         }
-        webView.beginDownload = { [weak self] transfer, name in
+        webView.beginDownload = { [weak self] transfer, name, source, mimeType in
             guard let self, webView.window != nil else { return transfer.cancel() }
+            if let url = URL(string: source), reviewStoreRequest(url, filename: name, mimeType: mimeType) {
+                return transfer.cancel()
+            }
             context.downloads.start(transfer, suggestedFilename: name)
             onDownload?()
         }

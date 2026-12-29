@@ -71,7 +71,7 @@ public:
         if (auto early = controls_.extract(id)) transfer->_control = early.mapped();
         CefRefPtr<PageHandlers> owner = this;
         transfer->_cancelChoosing = ^{ owner->finishDownload(id, ChromiumDownloadResultCancelled); };
-        begin(transfer, text(name));
+        begin(transfer, text(name), text(source), text(item->GetMimeType()));
         return true;
     }
 

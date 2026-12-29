@@ -6,6 +6,7 @@
 #include <mutex>
 #include <set>
 #include "include/cef_app.h"
+#include "include/cef_version.h"
 #include "include/cef_application_mac.h"
 #include "include/cef_client.h"
 #include "include/cef_parser.h"
@@ -104,6 +105,11 @@ public:
                                 const void *bytes, size_t count) override {
         ChromiumView *view = view_;
         if (view.resultReceived) view.resultReceived(identifier, success, [NSData dataWithBytes:bytes length:count]);
+    }
+    void OnDevToolsEvent(CefRefPtr<CefBrowser>, const CefString &method, const void *params, size_t count) override {
+        if (method != "Runtime.executionContextCreated") return;
+        ChromiumView *view = view_;
+        if (view.scriptContextCreated) view.scriptContextCreated([NSData dataWithBytes:params length:count]);
     }
     void OnDevToolsAgentDetached(CefRefPtr<CefBrowser>) override {
         ChromiumView *view = view_;
@@ -239,6 +245,7 @@ class Client final : public CefClient, public PageHandlers, public CefRequestHan
     std::map<int, ChromiumView *> pending_;
 public:
     ChromiumView *starting = nil;
+    void (^resizePopup)(NSSize) = nil;
     explicit Client(ChromiumView *view = nil, CefRefPtr<Filter> filter = nullptr)
         : PageHandlers(view), view_(view), filter_(filter) {}
     CORPUS_CLIENT_HANDLERS
@@ -255,6 +262,11 @@ public:
                                 EVENTFLAG_SHIFT_DOWN | EVENTFLAG_ALT_DOWN)) != EVENTFLAG_COMMAND_DOWN) return false;
         ChromiumView *view = view_;
         if (view.unhandledPalette) view.unhandledPalette();
+        return true;
+    }
+    bool OnAutoResize(CefRefPtr<CefBrowser>, const CefSize &size) override {
+        if (!resizePopup) return false;
+        resizePopup(NSMakeSize(size.width, size.height));
         return true;
     }
     bool OnSetFocus(CefRefPtr<CefBrowser>, FocusSource source) override {
@@ -408,6 +420,11 @@ public:
     }
     IMPLEMENT_REFCOUNTING(Application);
 };
+}
+
+NSString *ChromiumVersion(void) {
+    return [NSString stringWithFormat:@"%d.%d.%d.%d", CHROME_VERSION_MAJOR, CHROME_VERSION_MINOR,
+            CHROME_VERSION_BUILD, CHROME_VERSION_PATCH];
 }
 
 int ChromiumStart(NSString *root, NSArray<NSString *> *paths, BOOL testing) {

@@ -6,25 +6,23 @@ struct ExtensionAction {
     let id: String
     let name: String
     let url: String
-    let isProtonPass: Bool
-    private let icon: URL?
+    private let icons: [URL]
 
     init?(_ package: ExtensionPackage, directory: URL) {
         guard let popup = package.popup else { return nil }
-        isProtonPass = package.id == .protonPass
         name = package.approval.name
-        id = isProtonPass ? ExtensionDiscovery.protonID : ExtensionDiscovery.identifier(for: Data(directory.path.utf8))
+        id = package.id.storeID ?? ExtensionDiscovery.identifier(for: Data(directory.path.utf8))
         var components = URLComponents()
         components.scheme = "chrome-extension"
         components.host = id
         components.path = "/" + popup
         guard let address = components.string else { return nil }
         url = address
-        icon = isProtonPass ? directory.appendingPathComponent("assets/protonpass-icon-32.png") : nil
+        icons = package.iconPaths.map { directory.appendingPathComponent($0) }
     }
 
     @MainActor func image(size: CGFloat) -> NSImage? {
-        let image = icon.flatMap { NSImage(contentsOf: $0) }
+        let image = icons.lazy.compactMap { NSImage(contentsOf: $0) }.first
             ?? NSImage(systemSymbolName: "puzzlepiece.extension", accessibilityDescription: name)
         image?.size = NSSize(width: size, height: size)
         return image

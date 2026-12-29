@@ -12,6 +12,7 @@ NS_SWIFT_UI_ACTOR
 extern "C" {
 #endif
 int ChromiumStart(NSString *root, NSArray<NSString *> *extensions, BOOL testing);
+NSString *ChromiumVersion(void);
 void ChromiumRun(void);
 void ChromiumQuit(void);
 #ifdef __cplusplus
@@ -28,8 +29,9 @@ NS_SWIFT_UI_ACTOR
 @end
 
 @interface ChromiumProfile (Actions)
-- (nullable NSWindow *)showExtension:(NSString *)url inWindow:(NSWindow *)parent frame:(NSRect)frame
-    NS_SWIFT_NAME(showExtension(_:in:frame:));
+- (nullable NSWindow *)showExtension:(NSString *)url inWindow:(NSWindow *)parent frame:(NSRect)frame tabID:(int)tab
+                             resize:(void (^_Nullable)(NSWindow *, NSSize))resize
+    NS_SWIFT_NAME(showExtension(_:in:frame:tabID:resize:));
 - (void)closeExtension:(NSString *)url;
 - (BOOL)extensionOpen:(NSString *)url;
 @end
@@ -58,6 +60,7 @@ CORPUS_HANDLER_PROPERTIES
 @property(nonatomic, readonly) BOOL hasBackEntry;
 @property(nonatomic, readonly) BOOL hasForwardEntry;
 @property(nonatomic, readonly) BOOL hasBrowser;
+@property(nonatomic, copy, nullable) void (^scriptContextCreated)(NSData *context);
 - (BOOL)startInProfile:(ChromiumProfile *)profile NS_SWIFT_NAME(start(in:));
 - (void)navigate:(NSString *)address;
 - (void)back;

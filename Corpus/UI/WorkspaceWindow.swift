@@ -160,6 +160,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             self.sourcePanel = nil
         }
         model.onDownload = { [weak self] in self?.showLibrary(.downloads, focus: false) }
+        model.onExtensionReview = { [weak self] id in
+            guard let self else { return }
+            settingsNavigation.storeRequest = id
+            settingsNavigation.page = .extensions
+            showSettings()
+        }
         model.onTerminalOpened = { [weak self] in
             guard let self, let terminal = self.model.terminal, self.model.settings.beginDeveloperToolsSetup() else { return }
             Task { [weak self, weak terminal] in

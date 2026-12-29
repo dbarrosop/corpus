@@ -13,6 +13,7 @@ final class BrowserSession: NSObject {
     var onPopup: ((Bool) -> BrowserView?)?
     var onClosePopup: (() -> Void)?
     var onDownload: (() -> Void)?
+    var onExtensionReview: ((String) -> Void)?
     let isPopup: Bool
     var openerTabID: UUID?
     var onChange: (() -> Void)?
@@ -85,8 +86,11 @@ final class BrowserSession: NSObject {
         webView.addressChanged = { [weak self] value in
             guard let self else { return }
             if let url = URL(string: value), url.isWebAddress {
+                // Store listing changes via pushState don't get an OnLoadEnd.
+                let changedPage = webView.url?.host == url.host && webView.url?.path != url.path
                 webView.url = url
                 requestedURL = url
+                if changedPage { prepareStoreButton(on: url) }
             } else if value == "about:blank" { webView.url = nil }
             changed()
         }
@@ -101,6 +105,7 @@ final class BrowserSession: NSObject {
                 return false
             }
             guard context.rulesValid else { fail("Check blocking rules in Profiles."); return false }
+            if gesture, method == "GET", !form, reviewStoreRequest(url) { return false }
             pendingGET = method == "GET" && !form
             finishedGET = false
             onNavigation?()
@@ -123,6 +128,7 @@ final class BrowserSession: NSObject {
             finishedGET = pendingGET
             pendingGET = false
             adaptiveDarkMode.documentReady()
+            prepareStoreButton(on: url)
             webView.restorePosition()
             onVisit?(webView.url ?? url)
             Favicons.shared.refresh(from: webView, isPrivate: context.profile.isPrivate)
@@ -231,5 +237,6 @@ final class BrowserSession: NSObject {
         onPopup = nil
         onClosePopup = nil
         onDownload = nil
+        onExtensionReview = nil
     }
 }

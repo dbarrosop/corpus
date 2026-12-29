@@ -1,19 +1,40 @@
-# Chromium extensions
+# Managing Chromium extensions
 
-In any regular profile, open **CorpusLab → Settings → Extensions**. Choose **Review and Enable…** for Proton Pass, or **Add Unpacked Extension…** for a trusted local folder. Check the version, requested permissions, site access and digest. **Enable on Restart** records your approval. Quit CorpusLab completely and reopen it. Disabling an extension also requires a restart.
+In a regular profile, open **Extensions → Manage Extensions…** (also **Settings → Extensions**). Installations apply to **all current and future regular profiles**, each with its own extension data. Private browsing is excluded.
 
-## Proton Pass and passkeys
+## Install
 
-- The default build bundles the pinned Chrome extension but does not enable it. `PROTON_PASS=0` omits it from the app. A previously enabled copy is skipped if its files are missing or changed.
-- From a regular browser tab, click the toolbar icon, choose **Extensions → Proton Pass**, or press **⇧⌘X**. The popup opens below the toolbar button. Press **Esc**, click outside, or click the button again to dismiss it. Proton Account can still open separately for sign-in. Return to your page and reload it after signing in.
-- This is a separate Chromium installation. You will need to sign in again even if you previously used the experimental app. Extension storage is not shared with the other Corpus app.
-- A hardware security key uses Chromium’s WebAuthn implementation. If a password manager takes over the request, use its option to switch providers or disable the extension and restart. Test on a site where the key is registered.
-- `make test-proton-pass` exercises the signed-out popup, dismissal, shortcut routing and profile switching in disposable profiles. A local test extension checks that a popup can open an account page. It does not sign in, touch a vault or validate a security key.
+- **Chrome Web Store:** Choose **Extensions → Browse Chrome Web Store** and open a public listing. Click **Add to CorpusLab** in place of **Add to Chrome** to open the permission review. If the listing layout isn’t recognized, open **Manage Extensions…** from the listing and click **Review…**. You can also paste a listing URL or its 32-letter ID. Google’s separate **Install Chrome** button downloads the browser, not the extension.
+- **Local development:** Click **Add Folder…** and choose a trusted unpacked Manifest V3 folder containing `manifest.json` **without** a manifest key. A local folder cannot claim another extension’s Web Store identity.
+
+Check the name, version, source, requested permissions and website access. **Install on Restart** records your approval. **Quit CorpusLab completely and reopen it** to apply changes. Chromium reads the extension list at startup; closing a tab or the settings window is not a restart.
+
+## Update, disable or remove
+
+- **Check for Update…** downloads the current public package for that ID or rereads the original local folder. The manager compares versions and shows new and removed permissions before you choose **Approve Update**. There are no scheduled checks or automatic installs. Canceling keeps the installed version. A disabled extension stays disabled after an update.
+- **Details and permissions** shows the approved access, package digest and store ID or source path. Turn off the switch to keep an installation without loading it at the next launch. Turn it back on to re-enable it.
+- **Trash** removes the installation and its managed package. Original folders and Chromium’s per-profile extension data are not deleted. A removed or disabled extension may still run **until you restart**.
+
+New folder installations use a private copy. Keep the original folder at the same path for updates. Editing that folder does not change the installed package until you approve the update. Approval preserves the Chromium ID and storage even when the version label hasn’t changed. Existing folder approvals retain their original file checks until you review them in the manager. Removing and reinstalling a folder creates a new ID.
+
+## Toolbar popups and passkeys
+
+No third-party extensions are bundled. If you previously used an extension supplied with the app, install it from the Web Store to keep using it. Existing Web Store and folder installations do not need to be reinstalled.
+
+From a regular browser tab, click the extension’s toolbar icon or select it from **Extensions**. The popup follows the size of its content as it changes, up to Chrome’s 800 × 600 limit or the available screen space. Press **Esc**, click outside the popup, or click the button again to dismiss it. An extension may open a separate window for sign-in. Extension data is not shared with the other Corpus app.
+
+Hardware security keys use Chromium’s WebAuthn implementation. If a password manager takes over the request, use its option to switch providers or disable the extension and restart.
+
+On ordinary web pages, popups asking for the active tab in the current or last-focused window get the focused pane, even when two panes show the same URL. This doesn’t grant extra access to the site. Blank pages, the Web Store and other restricted pages may still be unavailable. A popup’s site display and Chromium’s request filtering are separate: filtering rules can run even when the popup cannot inspect a page.
+
+`make test-extensions` checks popup sizing and targeting, opening a tab, dismissal, content scripts, network blocking and profile isolation with a local test extension in disposable profiles.
 
 ## Trust and compatibility
 
-**Approvals apply to all current and future regular profiles.** Each uses separate extension storage. Private browsing is excluded. Chromium loads extensions at startup, not when you click the toolbar. Approving an extension can give it the ability to read or change pages. Treat an unpacked extension like installed software. CorpusLab stages a private copy under its Chromium directory and checks its contents against the reviewed digest on each launch. Changed files require review again. Removing approval is not an uninstall of stored data.
+Store requests send the extension ID and embedded Chromium version to Google on demand. CorpusLab verifies the CRX3 signature for the requested ID and the Chrome Web Store signature before unpacking. A valid signature does not make an extension safe. Extensions may read or change matching pages, including sign-in forms. Local folders have no publisher verification. Symlinks and non-regular files are rejected. Limits: 10,000 files, 128 MiB.
 
-User-selected folders must contain a Manifest V3 extension **without** a manifest key. The pinned Proton Pass package is the exception: its key is checked against the expected Web Store ID. Folder packages use a content-derived path; changing contents changes their Chromium ID and storage. Symlinks and non-regular files are rejected. Limits: 10,000 files, 128 MiB.
+CorpusLab checks installed files against the reviewed SHA-256 digest on each launch and stages a separate writable copy for Chromium. If it skips a changed or missing package, check for an update to review a replacement. Review any newly requested permissions carefully.
 
-Only static manifest popup pages appear in the native toolbar and Extensions menu. This is not a full Chrome toolbar: dynamic badges, click-only actions, active-tab grants and exact selected-tab semantics are not guaranteed. Chromium may reject incompatible extensions. There is no Web Store installer, automatic updater, or approval import from the original app. Review updates to CEF and the bundled package before rebuilding.
+When a toolbar extension is enabled, CorpusLab generates a local tab adapter at startup. Its isolated script runs in the top frame of regular HTTP(S) pages. It reads no page content, stores nothing and makes no network requests. On a toolbar action it obtains the focused tab’s numeric ID from Chromium. The popup asks Chromium for the tab using the extension’s own permissions.
+
+Only static manifest popup pages appear in the native toolbar and Extensions menu. This is not a full Chrome toolbar: dynamic badges, click-only actions, `activeTab` grants, background tab queries and enumerating CorpusLab’s windows and tabs are not supported by this adapter. Chromium may reject incompatible extensions. There is no import from another browser.

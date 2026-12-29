@@ -113,6 +113,9 @@ final class LinkNavigationTests: XCTestCase {
         let controller = WorkspaceWindowController(model: model)
         let window = try XCTUnwrap(controller.window)
         defer { window.orderOut(nil); model.shutdown() }
+        // Measure tab-induced resizes, not the window manager tiling the test host.
+        window.contentMinSize = controller.workspace.frame.size
+        window.contentMaxSize = window.contentMinSize
         window.makeKeyAndOrderFront(nil)
         model.showSelection()
         model.split(.right, browser: true)

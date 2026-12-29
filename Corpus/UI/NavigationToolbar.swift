@@ -137,7 +137,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         actions = current.map { action in
             let item = NSToolbarItem(itemIdentifier: .init("Extension.\(action.id)"))
             item.label = action.name
-            item.toolTip = action.isProtonPass ? "Proton Pass (⇧⌘X)" : action.name
+            item.toolTip = action.name
             // Supply a public anchor view; standard image-only toolbar items
             // do not expose the button's screen coordinates.
             let button = NSButton()

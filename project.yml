@@ -4,6 +4,9 @@ options:
     macOS: '15.0'
   createIntermediateGroups: true
 packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    exactVersion: 0.9.21
   GRDB:
     url: https://github.com/groue/GRDB.swift.git
     exactVersion: 7.12.1
@@ -34,6 +37,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: GRDB
+      - package: ZIPFoundation
       - framework: .build/ghostty-src/macos/GhosttyKit.xcframework
         embed: false
       - framework: .build/cef/wrapper/libcef_dll_wrapper/libcef_dll_wrapper.a
@@ -68,7 +72,6 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: c++20
         CLANG_ENABLE_OBJC_ARC: YES
         ENABLE_USER_SCRIPT_SANDBOXING: NO
-        PROTON_PASS: '1'
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         INFOPLIST_KEY_NSHumanReadableCopyright: Corpus

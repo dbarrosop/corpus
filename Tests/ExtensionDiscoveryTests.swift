@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Corpus
 
@@ -61,14 +62,62 @@ final class ExtensionDiscoveryTests: XCTestCase {
         }
     }
 
-    func testBundledProtonPinWhenPresent() throws {
-        guard let url = ExtensionSource.protonPass.url, files.fileExists(atPath: url.path) else {
-            throw XCTSkip("Proton Pass not included in this build")
+    func testToolbarIconPrefersActionSizesWithinPackage() throws {
+        let assets = folder.appendingPathComponent("assets")
+        try files.createDirectory(at: assets, withIntermediateDirectories: false)
+        for name in ["small.png", "medium.png", "large.png", "app.png"] {
+            try Data().write(to: assets.appendingPathComponent(name))
         }
-        let package = try ExtensionDiscovery.read(.protonPass)
-        XCTAssertEqual(package.manifest.version, "1.46.0")
-        XCTAssertEqual(package.popup, "popup.html")
-        XCTAssertEqual(package.approval.digest, ExtensionDiscovery.protonDigest)
-        XCTAssertThrowsError(try ExtensionDiscovery.read(.folder(url)), "A selected folder cannot claim the bundled ID")
+        let package = try read("""
+            {"manifest_version":3,"name":"Example","version":"1",
+             "icons":{"32":"/assets/app.png"},
+             "action":{"default_icon":{"16":"assets/small.png","32":"/missing.png",
+                       "38":"/assets/medium.png","128":"./assets/large.png"}}}
+            """)
+        XCTAssertEqual(package.iconPaths, ["assets/medium.png", "assets/large.png", "assets/small.png", "assets/app.png"])
+
+        for path in ["../assets/app.png", "//assets/app.png", "/../assets/app.png", "https://example.org/icon.png"] {
+            let invalid = try read("""
+                {"manifest_version":3,"name":"Example","version":"1","action":{"default_icon":"\(path)"}}
+                """)
+            XCTAssertTrue(invalid.iconPaths.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testActionLoadsRootRelativePNGAndFallsBackToPackageIcon() throws {
+        try Data().write(to: folder.appendingPathComponent("popup.html"))
+        try Data().write(to: folder.appendingPathComponent("broken.png"))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: folder.appendingPathComponent("icon.png"))
+        for path in ["/icon.png", "/broken.png"] {
+            let package = try read("""
+                {"manifest_version":3,"name":"Example","version":"1","icons":{"32":"/icon.png"},
+                 "action":{"default_popup":"/popup.html","default_icon":"\(path)"}}
+                """)
+            XCTAssertEqual(package.iconPaths.first, String(path.dropFirst()))
+            let action = try XCTUnwrap(ExtensionAction(package, directory: folder))
+            let image = try XCTUnwrap(action.image(size: 18))
+            XCTAssertEqual(image.size, NSSize(width: 18, height: 18))
+            XCTAssertEqual(image.representations.first?.pixelsWide, 32)
+            XCTAssertFalse(image.isTemplate)
+        }
+    }
+
+    func testActionUsesManifestNameAndIcon() throws {
+        let locale = folder.appendingPathComponent("_locales/en")
+        try files.createDirectory(at: locale, withIntermediateDirectories: true)
+        try Data(#"{"title":{"message":"Example Action"}}"#.utf8).write(to: locale.appendingPathComponent("messages.json"))
+        try Data().write(to: folder.appendingPathComponent("icon.png"))
+        try Data().write(to: folder.appendingPathComponent("popup.html"))
+        let package = try read("""
+            {"manifest_version":3,"name":"__MSG_title__","version":"1","default_locale":"en",
+             "icons":{"32":"icon.png"},"action":{"default_popup":"popup.html"}}
+            """)
+        XCTAssertEqual(package.iconPaths, ["icon.png"])
+        XCTAssertEqual(ExtensionAction(package, directory: folder)?.name, "Example Action")
     }
 }

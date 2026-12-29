@@ -85,6 +85,7 @@ final class WorkspaceController {
     @ObservationIgnored var onUpdate: ((Update) -> Void)?
     @ObservationIgnored var backgroundTabSize: (() -> NSSize)?
     @ObservationIgnored var onDownload: (() -> Void)?
+    @ObservationIgnored var onExtensionReview: ((String) -> Void)?
     @ObservationIgnored var onTerminalOpened: (() -> Void)?
     @ObservationIgnored var onNavigation: (() -> Void)?
     @ObservationIgnored var onSaveError: ((Error) -> Void)?
@@ -284,6 +285,10 @@ final class WorkspaceController {
                 DispatchQueue.main.async { self?.closePane(id, confirm: false) }
             }
             browser.onDownload = { [weak self] in self?.onDownload?() }
+            browser.onExtensionReview = { [weak self, weak browser] item in
+                guard let self, let browser, self.browser === browser else { return }
+                self.onExtensionReview?(item)
+            }
             browser.onNavigation = { [weak self] in
                 if self?.session.tab?.focus == id { self?.onNavigation?() }
             }

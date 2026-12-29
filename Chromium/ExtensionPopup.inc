@@ -1,5 +1,5 @@
 // A native CEF child view on macOS always uses Alloy, which cannot
-// service chrome.tabs.create for Proton sign-in. A frameless Views host
+// service chrome.tabs.create from an extension popup. A frameless Views host
 // keeps Chrome's extension APIs without showing a browser frame or toolbar.
 namespace {
 class PopupWindow final : public CefWindowDelegate {
@@ -31,15 +31,21 @@ public:
     return [document isEqualToString:url];
 }
 
-- (NSWindow *)showExtension:(NSString *)url inWindow:(NSWindow *)parent frame:(NSRect)frame {
+- (NSWindow *)showExtension:(NSString *)url inWindow:(NSWindow *)parent frame:(NSRect)frame tabID:(int)tab
+                    resize:(void (^)(NSWindow *, NSSize))resize {
     if (quitting || !self.isPersistent || ![url hasPrefix:@"chrome-extension://"]) return nil;
     ExtensionKey key{context->GetCachePath().ToString(), url.UTF8String};
     if (extensions.contains(key)) return nil;
     // CEF screen coordinates start at the top left of the primary display.
     CefRect bounds(NSMinX(frame), NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(frame),
                    NSWidth(frame), NSHeight(frame));
-    auto content = CefBrowserView::CreateBrowserView(new Client, url.UTF8String, CefBrowserSettings(),
-                                                      nullptr, context, nullptr);
+    auto extra = CefDictionaryValue::Create();
+    // The toolbar document is a popup even when there is no target tab.
+    extra->SetString("popupURL", url.UTF8String);
+    if (tab > 0) extra->SetInt("popupTab", tab);
+    CefRefPtr<Client> client = new Client;
+    auto content = CefBrowserView::CreateBrowserView(client, url.UTF8String, CefBrowserSettings(),
+                                                      extra, context, nullptr);
     if (!content) return nil;
     auto popup = CefWindow::CreateTopLevelWindow(new PopupWindow(bounds));
     if (!popup) return nil;
@@ -53,6 +59,18 @@ public:
         return nil;
     }
     extensions[key] = browser->GetIdentifier();
+    if (resize) {
+        // Hide the maximum frame before Show; AppKit reveals the measured popup.
+        window.alphaValue = 0;
+        // Blink reports layout sizes in device-independent pixels (AppKit points).
+        // Don't keep a dismissed child alive for pending renderer callbacks.
+        __weak NSWindow *child = window;
+        client->resizePopup = ^(NSSize size) {
+            NSWindow *target = child;
+            if (target.parentWindow) resize(target, size);
+        };
+        browser->GetHost()->SetAutoResizeEnabled(true, CefSize(25, 25), CefSize(bounds.width, bounds.height));
+    }
     window.excludedFromWindowsMenu = YES;
     window.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary |
                                 NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;

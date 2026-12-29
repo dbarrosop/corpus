@@ -5,6 +5,7 @@ import SwiftUI
 final class SettingsNavigation {
     enum Page { case general, performance, profiles, permissions, extensions }
     var page: Page = .general
+    var storeRequest: String?
 }
 
 struct SettingsView: View {
@@ -102,7 +103,8 @@ struct SettingsView: View {
                 if model.profile.isPrivate {
                     Text("Extensions are off in private browsing. Switch to a regular profile to manage them.")
                 } else if let host = model.context(for: model.profile).extensions {
-                    ExtensionSettings(host: host, profile: model.profile)
+                    ExtensionSettings(host: host, profile: model.profile, page: model.browser?.currentURL, navigation: navigation)
+                        .id(model.profile.id)
                 } else {
                     Text("Extensions are unavailable in this session.")
                 }

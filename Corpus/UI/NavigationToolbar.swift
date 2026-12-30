@@ -22,6 +22,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     private let downloads = NSToolbarItem(itemIdentifier: .init("Downloads"))
     var openLibrary: ((LibrarySection) -> Void)?
     var onBookmark: (() -> Void)?
+    var onExtension: ((String) -> Void)?
     private var actions: [(id: String, item: NSToolbarItem)] = []
     private var items: [NSToolbarItem] {
         [sidebar, workspace, back, forward, address] + actions.map(\.item) + [darkMode, bookmark, library, downloads, split]
@@ -167,7 +168,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     @objc private func invokeExtension(_ sender: AnyObject) {
         guard let entry = actions.first(where: { $0.item === sender || $0.item.view === sender }) else { return }
         dismissSuggestions()
-        model.browser?.context.extensions?.performAction(entry.id)
+        onExtension?(entry.id)
     }
 
     func updateWorkspacePicker() {

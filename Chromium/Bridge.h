@@ -40,6 +40,9 @@ NS_SWIFT_UI_ACTOR
 - (void)closeExtension:(NSString *)url;
 - (BOOL)extensionOpen:(NSString *)url;
 - (BOOL)showOptions:(NSString *)url;
+@property(nonatomic, readonly) BOOL extensionDeveloperMode;
+- (BOOL)changeExtensionDeveloperMode:(BOOL)enabled;
+- (NSSet<NSString *> *)extensionsRequiringDeveloperMode:(NSArray<NSString *> *)identifiers;
 @end
 
 NS_SWIFT_UI_ACTOR

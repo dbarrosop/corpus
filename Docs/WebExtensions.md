@@ -18,6 +18,14 @@ Check the name, version, source, requested permissions and website access. **Ins
 
 New folder installations use a private copy. Keep the original folder at the same path for updates. Editing that folder does not change the installed package until you approve the update. Approval preserves the Chromium ID and storage even when the version label hasn’t changed. Existing folder approvals retain their original file checks until you review them in the manager. Removing and reinstalling a folder creates a new ID.
 
+## If Chromium blocks an extension after it reloads
+
+CorpusLab stages even verified Web Store packages as unpacked files. With Chromium 156, an extension that calls `chrome.runtime.reload()` can change from a command-line extension to an unpacked installation. Chromium may then disable it. Both its toolbar popup and Options can show `ERR_BLOCKED_BY_CLIENT`, and restarting alone may not restore it.
+
+When Chromium reports **only** this Developer mode restriction, clicking the toolbar icon opens **Extensions → Manage Extensions…** instead. Check the affected extension and profile. If you trust all the unpacked extensions in that profile, switch on **Extension Developer mode** and confirm **Turn On**, then reopen the popup. This is Chromium’s own setting for the selected regular profile. It can allow **other unpacked extensions** to run too. You can turn it off in the same place. This may leave a running extension active until it reloads, at which point Chromium can block it again.
+
+This does not change the installation's shared approval, unlock a password manager, or grant access to a desktop app. For Proton Pass, complete its normal unlock flow. If the manager doesn't list this restriction, don't assume Developer mode will fix a different block.
+
 ## Toolbar popups and passkeys
 
 No third-party extensions are bundled. If you previously used an extension supplied with the app, install it from the Web Store to keep using it. Existing Web Store and folder installations do not need to be reinstalled.
@@ -28,7 +36,7 @@ Hardware security keys use Chromium’s WebAuthn implementation. If a password m
 
 On ordinary web pages, popups asking for the active tab in the current or last-focused window get the focused pane, even when two panes show the same URL. This includes `WINDOW_ID_CURRENT` and simple filters such as `windowType: "normal"`, `highlighted`, `pinned` and `status`. URL and title pattern queries stay with Chromium. This doesn’t grant extra access to the site. Blank pages, the Web Store and other restricted pages may still be unavailable. A popup’s site display and Chromium’s request filtering are separate: filtering rules can run even when the popup cannot inspect a page.
 
-`make test-extensions` checks popup sizing and targeting, Options, opening a tab, dismissal, content scripts, network blocking and profile isolation with a local test extension in disposable profiles.
+`make test-extensions` checks popup sizing and targeting, Options, recovery after an extension reload, opening a tab, dismissal, content scripts, network blocking and profile isolation with a local test extension in disposable profiles.
 
 ### Hands-on checks before release
 

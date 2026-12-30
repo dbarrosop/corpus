@@ -176,6 +176,89 @@ final class ExtensionSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testExtensionReloadRequiresExplicitProfileOptIn() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceController(session: Session(), extensionDefaults: defaults)
+        let controller = WorkspaceWindowController(model: model)
+        let parent = try XCTUnwrap(controller.window)
+        parent.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        defer { controller.settingsPanel?.close(); parent.orderOut(nil); model.shutdown() }
+        let standard = try XCTUnwrap(model.browser?.context.store)
+        model.createProfile("Reload")
+        let page = try XCTUnwrap(model.browser)
+        for _ in 0..<150 where !page.webView.hasBrowser { try await Task.sleep(for: .milliseconds(20)) }
+        let store = page.context.store
+        let host = try XCTUnwrap(page.context.extensions)
+        let action = try XCTUnwrap(host.actions.first)
+        XCTAssertThrowsError(try host.changeDeveloperMode(true), "No extension needs it yet")
+        let existing = NSApp.windows
+        defer {
+            for window in NSApp.windows where !existing.contains(window) && window.isVisible {
+                window.performClose(nil)
+            }
+        }
+
+        // Real chrome.runtime.reload(), not a synthetic preference or a mocked error.
+        func reload() async throws {
+            XCTAssertTrue(store.showOptions("chrome-extension://\(action.id)/options.html?reload"))
+            for _ in 0..<150 where host.blockedByDeveloperMode.isEmpty {
+                try await Task.sleep(for: .milliseconds(20))
+                host.refreshDeveloperMode()
+            }
+        }
+        try await reload()
+        let record = try XCTUnwrap(host.blockedByDeveloperMode.first)
+        try ExtensionApproval.save([record], to: defaults)
+        XCTAssertThrowsError(try host.showOptions(for: record)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Developer mode"))
+        }
+        controller.openExtension(action.id)
+        XCTAssertNil(host.popup)
+        XCTAssertEqual(controller.settingsNavigation.page, .extensions)
+        XCTAssertFalse(store.extensionDeveloperMode, "Opening settings must not opt in")
+        controller.settingsPanel?.close()
+
+        try host.changeDeveloperMode(true)
+        XCTAssertTrue(store.extensionDeveloperMode)
+        XCTAssertTrue(host.blockedByDeveloperMode.isEmpty)
+        XCTAssertFalse(standard.extensionDeveloperMode)
+        XCTAssertFalse(BrowserContext(.ephemeral).store.changeExtensionDeveloperMode(true))
+        XCTAssertEqual(ExtensionApproval.read(from: defaults), [record])
+
+        // Verify extension code actually runs after recovery. Placement is
+        // covered separately and can change when returning from another window.
+        let (server, port) = try await startServer()
+        defer { server.cancel() }
+        page.load(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/recovery")))
+        for _ in 0..<150 where !page.finishedGET { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(page.finishedGET)
+        func marker(_ key: String) async throws -> String? {
+            for _ in 0..<150 {
+                let value = try await page.webView.evaluateJavaScript("document.documentElement.dataset.\(key)")
+                if let value = value as? String { return value }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return nil
+        }
+        parent.makeKeyAndOrderFront(nil)
+        controller.openExtension(action.id)
+        let popupTarget = try await marker("popupTarget")
+        XCTAssertEqual(popupTarget, "yes")
+        try XCTUnwrap(host.popup).dismiss()
+        try host.showOptions(for: record)
+        let options = try await marker("options")
+        XCTAssertEqual(options, "?source=settings#general")
+        try host.changeDeveloperMode(false)
+        XCTAssertFalse(store.extensionDeveloperMode)
+        // Chromium can keep the current instance running until the next reload.
+        if host.blockedByDeveloperMode.isEmpty { try await reload() }
+        XCTAssertEqual(host.blockedByDeveloperMode, [record])
+    }
+
+    @MainActor
     func testOptionsOpenInASeparateWindowWithTheSelectedProfilesStorage() async throws {
         let (server, port) = try await startServer()
         defer { server.cancel() }

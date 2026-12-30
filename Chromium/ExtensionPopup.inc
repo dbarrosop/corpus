@@ -16,7 +16,44 @@ public:
 };
 }
 
+// Chromium 156: extensions/browser/disable_reason.h. A runtime.reload()
+// can turn a command-line registration into an unpacked installation.
+// Only ask Chromium to change its profile preference, never disable reasons.
+static constexpr char developerModePref[] = "extensions.ui.developer_mode";
+static constexpr int unsupportedDeveloperExtension = 1 << 24;
+
 @implementation ChromiumProfile (Actions)
+- (BOOL)extensionDeveloperMode {
+    if (!self.isPersistent) return NO;
+    auto value = context->GetPreference(developerModePref);
+    return value && value->GetType() == VTYPE_BOOL && value->GetBool();
+}
+
+- (BOOL)changeExtensionDeveloperMode:(BOOL)enabled {
+    if (!self.isPersistent || !context->CanSetPreference(developerModePref)) return NO;
+    auto value = CefValue::Create();
+    value->SetBool(enabled);
+    CefString error;
+    return context->SetPreference(developerModePref, value, error) && self.extensionDeveloperMode == enabled;
+}
+
+- (NSSet<NSString *> *)extensionsRequiringDeveloperMode:(NSArray<NSString *> *)identifiers {
+    NSMutableSet<NSString *> *blocked = [NSMutableSet set];
+    if (!self.isPersistent || !identifiers.count) return blocked;
+    auto settings = context->GetPreference("extensions.settings");
+    if (!settings || settings->GetType() != VTYPE_DICTIONARY) return blocked;
+    auto entries = settings->GetDictionary();
+    for (NSString *identifier in identifiers) {
+        auto entry = entries->GetDictionary(identifier.UTF8String);
+        if (!entry) continue;
+        // Don't recommend Developer mode for any other or mixed disable reason.
+        auto reasons = entry->GetList("disable_reasons");
+        if (reasons && reasons->GetSize() == 1 && reasons->GetInt(0) == unsupportedDeveloperExtension)
+            [blocked addObject:identifier];
+    }
+    return blocked;
+}
+
 - (BOOL)showOptions:(NSString *)url {
     if (!self.isPersistent || ![url hasPrefix:@"chrome-extension://"]) return NO;
     return standalone(url, context) != nullptr;

@@ -154,6 +154,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         navigation.attach(to: window)
         navigation.onBookmark = { [weak self] in self?.toggleBookmark() }
         navigation.openLibrary = { [weak self] section in self?.showLibrary(section) }
+        navigation.onExtension = { [weak self] id in self?.openExtension(id) }
         model.onNavigation = { [weak self] in
             guard let self else { return }
             self.sourcePanel?.close()

@@ -11,17 +11,33 @@ struct ExtensionSettings: View {
     @State private var message: String?
     @State private var failure: String?
     @State private var removing: ExtensionApproval?
+    @State private var confirmingDeveloperMode = false
 
     var body: some View {
         Form {
             Section {
                 Label("All regular profiles", systemImage: "person.2").font(.headline)
-                Text("Changes apply to all current and future regular profiles. Each has separate data. Private browsing is excluded.")
+                Text("Installations apply to all current and future regular profiles. Each has separate data. Private browsing is excluded.")
                 Text("Options open in a Chromium window for \(profile.name).")
                     .font(.caption).foregroundStyle(.secondary)
                 if host.needsRestart {
                     Label("Quit and reopen CorpusLab to apply changes. Disabled or removed extensions may still be running.",
                           systemImage: "arrow.clockwise").foregroundStyle(.orange)
+                }
+            }
+            if host.developerMode || !host.blockedByDeveloperMode.isEmpty {
+                Section("Chromium · \(profile.name)") {
+                    Toggle("Extension Developer mode", isOn: Binding(get: { host.developerMode }, set: { enabled in
+                        if enabled { confirmingDeveloperMode = true }
+                        else { changeDeveloperMode(false) }
+                    }))
+                    if !host.blockedByDeveloperMode.isEmpty {
+                        let names = host.blockedByDeveloperMode.map(\.name).formatted()
+                        Text("Chromium requires Developer mode for these unpacked extensions: \(names). This can happen when an extension reloads itself.")
+                            .foregroundStyle(.orange)
+                    }
+                    Text("Applies to all unpacked extensions in this profile. If you turn it off, Chromium may block them the next time they reload.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section("Add an extension") {
@@ -56,7 +72,12 @@ struct ExtensionSettings: View {
         .formStyle(.grouped)
         .onAppear {
             host.refreshIfEnabled()
+            host.refreshDeveloperMode()
             if input.isEmpty, let page, let id = try? ChromeWebStore.identifier(page.absoluteString) { input = id }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            // An extension can reload while its separate Options window is open.
+            if navigation.page == .extensions { host.refreshDeveloperMode() }
         }
         .onChange(of: navigation.storeRequest, initial: true) { _, request in
             guard let request else { return }
@@ -84,9 +105,20 @@ struct ExtensionSettings: View {
         } message: { _ in
             Text("Remove the installation from all regular profiles. This keeps Chromium’s extension data and your original files. Quit and reopen CorpusLab to stop the extension.")
         }
+        .alert("Turn on extension Developer mode for \(profile.name)?", isPresented: $confirmingDeveloperMode) {
+            Button("Turn On") { changeDeveloperMode(true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Chromium will allow unpacked extensions in this profile, not just the blocked extension. Other unpacked extensions may start running too. Only turn this on if you trust them.")
+        }
         .alert("Extension unavailable", isPresented: presented($failure)) {
             Button("OK") {}
         } message: { Text(failure ?? "") }
+    }
+
+    private func changeDeveloperMode(_ enabled: Bool) {
+        do { try host.changeDeveloperMode(enabled) }
+        catch { failure = error.localizedDescription }
     }
 
     private func presented<T>(_ value: Binding<T?>) -> Binding<Bool> {
@@ -94,7 +126,8 @@ struct ExtensionSettings: View {
     }
 
     private func row(_ record: ExtensionApproval) -> some View {
-        let status = host.pendingChange(for: record) ?? (record.enabled ? "Enabled" : "Disabled")
+        let blocked = host.blockedByDeveloperMode.contains(record)
+        let status = host.pendingChange(for: record) ?? (blocked ? "Blocked in \(profile.name)" : record.enabled ? "Enabled" : "Disabled")
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 VStack(alignment: .leading) {
@@ -107,7 +140,7 @@ struct ExtensionSettings: View {
                     Button("Options…") {
                         do { try host.showOptions(for: record) }
                         catch { failure = error.localizedDescription }
-                    }
+                    }.disabled(blocked)
                 }
                 Button("Check for Update…") { inspect(record.source) }
                     .help(record.source.storeID == nil ? "Review the original folder again" : "Check the Chrome Web Store")
@@ -264,7 +297,11 @@ extension WorkspaceWindowController: NSMenuDelegate {
 
     @objc private func invokeExtension(_ item: NSMenuItem) {
         guard let id = item.representedObject as? String else { return }
-        model.browser?.context.extensions?.performAction(id)
+        openExtension(id)
+    }
+
+    func openExtension(_ id: String) {
+        model.browser?.context.extensions?.performAction(id, onBlocked: manageExtensions)
     }
 
     @objc private func browseExtensions() {

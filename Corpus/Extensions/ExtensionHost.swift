@@ -8,6 +8,7 @@ struct ExtensionStartup {
     private(set) var paths: [String] = []
     private(set) var requested: [ExtensionApproval] = []
     private(set) var actions: [ExtensionAction] = []
+    private(set) var identifiers: [ExtensionSource: String] = [:]
     private(set) var options: [ExtensionSource: String] = [:]
     private(set) var tabBridge: URL?
     private(set) var issues: [ExtensionSource: String] = [:]
@@ -46,9 +47,11 @@ struct ExtensionStartup {
                 startup.requested[index].access = package.approval.access
                 try files.moveItem(at: staging, to: destination)
                 startup.paths.append(destination.path)
+                let id = package.identifier(in: destination)
+                startup.identifiers[approval.source] = id
                 if let action = ExtensionAction(package, directory: destination) { startup.actions.append(action) }
                 if let page = package.options {
-                    startup.options[approval.source] = "chrome-extension://\(package.identifier(in: destination))/\(page)"
+                    startup.options[approval.source] = "chrome-extension://\(id)/\(page)"
                 }
             } catch {
                 try? files.removeItem(at: staging)
@@ -154,7 +157,10 @@ final class ExtensionHost {
         """
         try Data(html.utf8).write(to: marker.appendingPathComponent("popup.html"))
         let options = "<!doctype html><title>Test options</title><script src=options.js></script>"
-        let notify = "chrome.storage.local.set({options: location.search + location.hash});"
+        let notify = """
+        if (location.search === '?reload') chrome.runtime.reload();
+        else chrome.storage.local.set({options: location.search + location.hash});
+        """
         try Data(options.utf8).write(to: marker.appendingPathComponent("options.html"))
         try Data(notify.utf8).write(to: marker.appendingPathComponent("options.js"))
         return try ExtensionDiscovery.read(.folder(marker)).approval
@@ -167,6 +173,8 @@ final class ExtensionHost {
     private(set) var approvals: [ExtensionApproval]
     private weak var active: BrowserView?
     private(set) var popup: ExtensionPopup?
+    private(set) var developerMode = false
+    private(set) var blockedByDeveloperMode: [ExtensionApproval] = []
     private var opening: (id: String, request: UUID)?
     private var stopped = false
 
@@ -190,6 +198,31 @@ final class ExtensionHost {
         return original == record ? nil : "Updates on restart"
     }
 
+    // Activation is Chromium's per-profile decision, separate from the shared
+    // installation switch. A running extension may reload itself at any time.
+    func refreshDeveloperMode() {
+        guard !stopped else { return }
+        developerMode = store.extensionDeveloperMode
+        let blocked = store.extensionsRequiringDeveloperMode(Array(session.identifiers.values))
+        blockedByDeveloperMode = session.requested.filter { record in
+            guard let id = session.identifiers[record.source] else { return false }
+            return blocked.contains(id)
+        }
+    }
+
+    func changeDeveloperMode(_ enabled: Bool) throws {
+        guard !stopped else { throw WorkspaceError("The profile is closed.") }
+        refreshDeveloperMode()
+        guard enabled != developerMode else { return }
+        guard !enabled || !blockedByDeveloperMode.isEmpty else {
+            throw WorkspaceError("No installed extension requires Developer mode.")
+        }
+        guard store.changeExtensionDeveloperMode(enabled) else {
+            throw WorkspaceError("Chromium could not change extension Developer mode for this profile.")
+        }
+        refreshDeveloperMode()
+    }
+
     func optionsURL(for record: ExtensionApproval) -> String? {
         guard !stopped, store.isPersistent, approvals.contains(record), session.requested.contains(record) else { return nil }
         return session.options[record.source]
@@ -197,6 +230,10 @@ final class ExtensionHost {
 
     func showOptions(for record: ExtensionApproval) throws {
         refreshIfEnabled()
+        refreshDeveloperMode()
+        guard !blockedByDeveloperMode.contains(record) else {
+            throw WorkspaceError("Chromium requires extension Developer mode for \"\(record.name)\" in this profile.")
+        }
         guard let url = optionsURL(for: record), store.showOptions(url) else {
             throw WorkspaceError("Could not open options for \(record.name) in Chromium.")
         }
@@ -287,7 +324,7 @@ final class ExtensionHost {
         active = nil
     }
 
-    func performAction(_ id: String) {
+    func performAction(_ id: String, onBlocked: () -> Void = {}) {
         guard let view = active, let parent = view.window, let action = actions.first(where: { $0.id == id }) else { return }
         if opening?.id == id {
             opening = nil
@@ -296,6 +333,11 @@ final class ExtensionHost {
         if let popup {
             popup.dismiss()
             if popup.action.id == id { return }
+        }
+        refreshDeveloperMode()
+        if blockedByDeveloperMode.contains(where: { session.identifiers[$0.source] == id }) {
+            opening = nil
+            return onBlocked()
         }
         let request = UUID()
         opening = (id, request)

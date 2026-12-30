@@ -2,6 +2,7 @@ import AVFoundation
 import CoreLocation
 import Darwin
 import ExecutionPolicy
+import Network
 import SwiftUI
 import XCTest
 @testable import Corpus
@@ -41,7 +42,9 @@ final class SettingsTests: XCTestCase {
             XCTAssertNotNil(NSWorkspace.shared.urlForApplication(toOpen: url))
             if permission != tools { XCTAssertFalse(permission.canRegister(.notRequested)) }
             switch permission {
-            case .localNetwork, .appManagement, .folders, .fullDisk: XCTAssertNil(permission.status)
+            case .localNetwork: XCTAssertEqual(permission.status, .unverified)
+            case .appManagement, .fullDisk: XCTAssertNil(permission.status, "Optional controls must not imply a failed check")
+            case .folders: XCTAssertEqual(permission.status, .perFolder)
             case .developerTools, .camera, .microphone, .location: XCTAssertNotNil(permission.status)
             }
         }
@@ -76,6 +79,19 @@ final class SettingsTests: XCTestCase {
         current = PermissionStatus(developerTools: .authorized)
         let needsApproval = await setup.needsApproval()
         XCTAssertFalse(needsApproval)
+    }
+
+    func testLocalNetworkRouteDoesNotInventPermissionGrantsOrDenials() {
+        func label(_ ready: Bool, _ status: NWPath.Status?, _ reason: NWPath.UnsatisfiedReason?) -> PermissionStatus {
+            PermissionStatus(localNetwork: .init(ready: ready, status: status, reason: reason))
+        }
+        XCTAssertEqual(label(true, .satisfied, nil).rawValue, "Check passed")
+        XCTAssertNotEqual(label(true, .satisfied, nil), .allowed)
+        XCTAssertEqual(label(false, .unsatisfied, .localNetworkDenied).rawValue, "Blocked by macOS")
+        XCTAssertEqual(label(false, .unsatisfied, .notAvailable).rawValue, "Couldn’t verify")
+        XCTAssertEqual(label(false, .requiresConnection, nil), .unverified)
+        XCTAssertEqual(label(false, .satisfied, nil), .unverified)
+        XCTAssertEqual(label(false, nil, nil), .unverified)
     }
 
     func testLocalNetworkRequestUsesOnlyScopedLinkLocalDestinations() throws {

@@ -193,7 +193,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private var checkedStartupPermissions = false
 
     func requestStartupPermissions(developerTools: DeveloperToolsSetup = DeveloperToolsSetup(),
-                                   localNetwork: () -> Void = LocalNetworkPermission.request) async {
+                                   localNetwork: @MainActor () -> Void = LocalNetworkPermission.request) async {
         guard !checkedStartupPermissions else { return }
         checkedStartupPermissions = true
         localNetwork()

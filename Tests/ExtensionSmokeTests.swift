@@ -183,6 +183,10 @@ final class ExtensionSmokeTests: XCTestCase {
         let model = WorkspaceController(session: Session(), extensionDefaults: defaults)
         let controller = WorkspaceWindowController(model: model)
         let parent = try XCTUnwrap(controller.window)
+        // As in the other toolbar tests, keep AppKit from resizing the parent
+        // while a transient popup is visible. A parent resize dismisses it.
+        parent.contentMinSize = controller.workspace.frame.size
+        parent.contentMaxSize = parent.contentMinSize
         parent.makeKeyAndOrderFront(nil)
         model.showSelection()
         defer { controller.settingsPanel?.close(); parent.orderOut(nil); model.shutdown() }

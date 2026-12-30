@@ -55,6 +55,8 @@
     </array>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Connect to websites, development servers and SSH hosts on your local network.</string>
     <key>NSCameraUsageDescription</key>
     <string>Use the camera on websites where you approve video capture.</string>
     <key>NSMicrophoneUsageDescription</key>

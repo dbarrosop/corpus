@@ -88,7 +88,6 @@ final class WorkspaceController {
     @ObservationIgnored private(set) var closing = false
     @ObservationIgnored var onDownload: (() -> Void)?
     @ObservationIgnored var onExtensionReview: ((String) -> Void)?
-    @ObservationIgnored var onTerminalOpened: (() -> Void)?
     @ObservationIgnored var onNavigation: (() -> Void)?
     @ObservationIgnored var onSaveError: ((Error) -> Void)?
 
@@ -537,8 +536,6 @@ final class WorkspaceController {
             session.workspace.insert(Tab(content))
         }
         showSelection()
-        // Restoring or revisiting a terminal goes through showSelection alone.
-        if case .terminal = content, !profile.isPrivate { onTerminalOpened?() }
     }
 
     func duplicateTabs(_ ids: Set<UUID>, only paneID: UUID? = nil) async {
@@ -571,7 +568,6 @@ final class WorkspaceController {
             live[pane.id] = makeLive(pane, startup: startup)
         }
         showSelection()
-        if terminal != nil, !profile.isPrivate { onTerminalOpened?() }
     }
 
     func openBrowserSplits(_ urls: [UUID: URL]) {

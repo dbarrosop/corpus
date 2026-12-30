@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, ChromiumDelegate {
 
     func launch() {
         guard !quitting, main == nil else { return }
-        let settings = AppSettings(defaults: AppSettings.sharedDefaults, developerToolsDefaults: .standard)
+        let settings = AppSettings(defaults: AppSettings.sharedDefaults)
         settings.onAppearanceChange = { [weak settings] in
             NSApp.appearance = switch settings?.appearance {
             case .light: NSAppearance(named: .aqua)
@@ -78,6 +78,9 @@ final class AppDelegate: NSObject, ChromiumDelegate {
             }
         } catch { NSLog("Corpus CLI unavailable: %@", error.localizedDescription) }
         NSApp.activate()
+        // Only a successful interactive launch asks for macOS permissions.
+        // Session restoration, XCTest and the lifecycle probe don't own consent.
+        Task { [weak controller] in await controller?.requestStartupPermissions() }
     }
 
     func attach(_ controller: WorkspaceWindowController) {
@@ -93,6 +96,9 @@ final class AppDelegate: NSObject, ChromiumDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         GhosttyRuntime.shared.setActive(true)
         main?.model.refreshExtensions()
+        if let main, main.workspace.developerToolsTip != nil, SystemPermission.developerTools.status == .allowed {
+            main.workspace.dismissDeveloperToolsTip()
+        }
         if let main, let terminal = main.model.terminal, main.window?.firstResponder === terminal {
             main.model.retrySSHOnActivation()
         }

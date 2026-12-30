@@ -46,6 +46,7 @@ enum PermissionStatus: String {
 
 enum SystemPermission: String, CaseIterable {
     case developerTools = "Developer Tools"
+    case localNetwork = "Local Network"
     case appManagement = "App Management"
     case folders = "Files and Folders"
     case fullDisk = "Full Disk Access"
@@ -56,6 +57,7 @@ enum SystemPermission: String, CaseIterable {
     var settingsURL: URL? {
         let pane = switch self {
         case .developerTools: "DevTools"
+        case .localNetwork: "LocalNetwork"
         case .appManagement: "AppBundles"
         case .folders: "FilesAndFolders"
         case .fullDisk: "AllFiles"
@@ -82,7 +84,7 @@ enum SystemPermission: String, CaseIterable {
         case .microphone: .init(media: AVCaptureDevice.authorizationStatus(for: .audio))
         case .location: .init(location: CLLocationManager().authorizationStatus)
         // No supported preflight. Don't try to access protected files as a test.
-        case .appManagement, .folders, .fullDisk: nil
+        case .localNetwork, .appManagement, .folders, .fullDisk: nil
         }
     }
 }
@@ -127,9 +129,12 @@ struct PermissionSettings: View {
 
     var body: some View {
         Form {
+            Section("Network") {
+                row(.localNetwork, "Connect to local websites, development servers and SSH hosts on your network.")
+            }
             Section("Terminal") {
                 row(.developerTools, "Run local builds that macOS would otherwise block.")
-                row(.appManagement, "Allow commands to update or remove other apps.")
+                row(.appManagement, "Only for commands that update or remove other apps.")
                 row(.folders, "Manage access to protected folders and volumes.")
                 row(.fullDisk, "Only for tools that need access to all protected files.")
             }

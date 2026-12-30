@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreLocation
+import Darwin
 import ExecutionPolicy
 import SwiftUI
 import XCTest
@@ -40,7 +41,7 @@ final class SettingsTests: XCTestCase {
             XCTAssertNotNil(NSWorkspace.shared.urlForApplication(toOpen: url))
             if permission != tools { XCTAssertFalse(permission.canRegister(.notRequested)) }
             switch permission {
-            case .appManagement, .folders, .fullDisk: XCTAssertNil(permission.status)
+            case .localNetwork, .appManagement, .folders, .fullDisk: XCTAssertNil(permission.status)
             case .developerTools, .camera, .microphone, .location: XCTAssertNotNil(permission.status)
             }
         }
@@ -77,38 +78,42 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(needsApproval)
     }
 
+    func testLocalNetworkRequestUsesOnlyScopedLinkLocalDestinations() throws {
+        let description = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "NSLocalNetworkUsageDescription") as? String)
+        XCTAssertFalse(description.isEmpty)
+        let flags = UInt32(IFF_UP | IFF_BROADCAST)
+        var source = sockaddr_in6()
+        source.sin6_scope_id = 7
+        XCTAssertEqual(inet_pton(AF_INET6, "fe80::1234", &source.sin6_addr), 1)
+        XCTAssertNil(LocalNetworkPermission.destination(for: source, flags: UInt32(IFF_UP)))
+        XCTAssertNil(LocalNetworkPermission.destination(for: source, flags: UInt32(IFF_BROADCAST)))
+        let target = try XCTUnwrap(LocalNetworkPermission.destination(for: source, flags: flags))
+        XCTAssertEqual(target.sin6_scope_id, source.sin6_scope_id)
+        XCTAssertEqual(UInt16(bigEndian: target.sin6_port), 9)
+        XCTAssertEqual(withUnsafeBytes(of: target.sin6_addr) { Array($0.prefix(8)) },
+                       withUnsafeBytes(of: source.sin6_addr) { Array($0.prefix(8)) })
+        for address in ["::1", "2001:db8::1", "fec0::1", "ff02::1"] {
+            XCTAssertEqual(inet_pton(AF_INET6, address, &source.sin6_addr), 1)
+            XCTAssertNil(LocalNetworkPermission.destination(for: source, flags: flags))
+        }
+    }
+
     @MainActor
-    func testFirstExplicitTerminalRequestsDeveloperToolsOnce() async throws {
-        let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        var session = Session()
-        session.workspace.insert(Tab(.terminal(directory: NSHomeDirectory())))
-        let model = WorkspaceController(session: session, settings: AppSettings(defaults: defaults))
-        var checks = 0
-        var requests = 0
+    func testStartupChecksPermissionsOnceBeforeOpeningATerminal() async throws {
+        let model = WorkspaceController(session: Session())
+        var checks = 0, requests = 0, network = 0
         var opened = false
         let setup = DeveloperToolsSetup(status: { checks += 1; return .notRequested },
                                         request: { requests += 1; return false },
                                         openSettings: { opened = true; return true })
-        let controller = WorkspaceWindowController(model: model, developerTools: setup)
+        let controller = WorkspaceWindowController(model: model)
         let window = try XCTUnwrap(controller.window)
         defer { controller.settingsPanel?.close(); window.orderOut(nil); model.shutdown() }
         window.makeKeyAndOrderFront(nil)
         model.showSelection()
-        XCTAssertNotNil(model.terminal)
-        model.activateProfile(.ephemeral)
-        model.newTerminal()
-        model.activateProfile(.standard)
-        XCTAssertEqual(checks, 0)
-        XCTAssertNil(controller.workspace.developerToolsTip)
-
-        model.split(.right, browser: false)
-        for _ in 0..<100 where controller.workspace.developerToolsTip == nil { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(checks, 1)
-        XCTAssertEqual(requests, 1)
+        XCTAssertNotNil(model.browser)
+        await controller.requestStartupPermissions(developerTools: setup, localNetwork: { network += 1 })
         XCTAssertFalse(opened)
-        XCTAssertTrue(window.firstResponder === model.terminal)
         XCTAssertNil(controller.settingsPanel)
         let tip = try XCTUnwrap(controller.workspace.developerToolsTip as? NSHostingView<DeveloperToolsTip>)
         controller.workspace.layoutSubtreeIfNeeded()
@@ -118,33 +123,39 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(opened)
         XCTAssertNil(controller.settingsPanel)
         model.newTerminal()
-        await Task.yield()
+        await controller.requestStartupPermissions(developerTools: setup, localNetwork: { network += 1 })
         XCTAssertEqual(checks, 1)
         XCTAssertEqual(requests, 1)
+        XCTAssertEqual(network, 1)
         XCTAssertNil(controller.workspace.developerToolsTip)
-        XCTAssertFalse(AppSettings(defaults: defaults).beginDeveloperToolsSetup())
     }
 
     @MainActor
-    func testDismissingDeveloperToolsTipDoesNotOpenSettings() async throws {
+    func testDismissingDeveloperToolsTipOnlyLastsForThisLaunch() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let model = WorkspaceController(session: Session(), settings: AppSettings(defaults: defaults))
-        let setup = DeveloperToolsSetup(status: { PermissionStatus(developerTools: .denied) },
-                                        request: { XCTFail("Retried an existing permission"); return false },
-                                        openSettings: { XCTFail("Opened System Settings on dismissal"); return false })
-        let controller = WorkspaceWindowController(model: model, developerTools: setup)
-        defer { controller.window?.orderOut(nil); model.shutdown() }
-        controller.window?.makeKeyAndOrderFront(nil)
-        model.newTerminal()
-        for _ in 0..<100 where controller.workspace.developerToolsTip == nil { try await Task.sleep(for: .milliseconds(10)) }
-        let tip = try XCTUnwrap(controller.workspace.developerToolsTip as? NSHostingView<DeveloperToolsTip>)
-        tip.rootView.finish(false)
-        XCTAssertNil(controller.workspace.developerToolsTip)
-        XCTAssertNil(controller.settingsPanel)
-        XCTAssertTrue(controller.window?.firstResponder === model.terminal)
-        XCTAssertFalse(AppSettings(defaults: defaults).beginDeveloperToolsSetup())
+        defaults.set(true, forKey: "developerToolsSetupStarted") // Previous versions asked on first terminal.
+        var network = 0
+        for status in [PermissionStatus.inactive, .inactive, .allowed] {
+            let model = WorkspaceController(session: Session(), settings: AppSettings(defaults: defaults))
+            let setup = DeveloperToolsSetup(status: { status },
+                                            request: { XCTFail("Retried an existing permission"); return false },
+                                            openSettings: { XCTFail("Opened System Settings on dismissal"); return false })
+            let controller = WorkspaceWindowController(model: model)
+            defer { controller.window?.orderOut(nil); model.shutdown() }
+            controller.window?.makeKeyAndOrderFront(nil)
+            model.newTerminal()
+            await controller.requestStartupPermissions(developerTools: setup, localNetwork: { network += 1 })
+            if status == .inactive {
+                let tip = try XCTUnwrap(controller.workspace.developerToolsTip as? NSHostingView<DeveloperToolsTip>)
+                tip.rootView.finish(false)
+            }
+            XCTAssertNil(controller.workspace.developerToolsTip)
+            XCTAssertNil(controller.settingsPanel)
+            XCTAssertTrue(controller.window?.firstResponder === model.terminal)
+        }
+        XCTAssertEqual(network, 3)
     }
 
     @MainActor

@@ -32,23 +32,15 @@ final class SharedSessionTests: XCTestCase {
     }
 
     @MainActor
-    func testSharedSettingsRoundTripButDeveloperToolsSetupIsPerApp() throws {
+    func testSharedSettingsRoundTrip() throws {
         let suite = UUID().uuidString
-        let localSuite = UUID().uuidString
         let original = try XCTUnwrap(UserDefaults(suiteName: suite))
         let shared = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let local = try XCTUnwrap(UserDefaults(suiteName: localSuite))
-        defer {
-            original.removePersistentDomain(forName: suite)
-            local.removePersistentDomain(forName: localSuite)
-        }
+        defer { original.removePersistentDomain(forName: suite) }
         AppSettings(defaults: original).pageZoom = 125
-        let settings = AppSettings(defaults: shared, developerToolsDefaults: local)
+        let settings = AppSettings(defaults: shared)
         XCTAssertEqual(settings.pageZoom, 125)
         settings.searchEngine = .bing
         XCTAssertEqual(AppSettings(defaults: original).searchEngine, .bing)
-        XCTAssertTrue(settings.beginDeveloperToolsSetup())
-        XCTAssertFalse(AppSettings(defaults: shared, developerToolsDefaults: local).beginDeveloperToolsSetup())
-        XCTAssertTrue(AppSettings(defaults: original).beginDeveloperToolsSetup())
     }
 }

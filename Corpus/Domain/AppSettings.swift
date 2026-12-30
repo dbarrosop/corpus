@@ -21,7 +21,6 @@ final class AppSettings {
     static let zoomValues = [75, 90, 100, 110, 125, 150, 175, 200]
     static let limits = [0, 3, 8, 16, 32]
     private let defaults: UserDefaults?
-    private let developerToolsDefaults: UserDefaults?
     @ObservationIgnored var onMemoryPolicyChange: (() -> Void)?
     var backgroundLimit: Int {
         didSet { defaults?.set(backgroundLimit, forKey: "backgroundLimit"); onMemoryPolicyChange?() }
@@ -72,17 +71,8 @@ final class AppSettings {
         didSet { defaults?.set(pageZoom, forKey: "pageZoom"); onZoomChange?() }
     }
 
-    // Remember the first opportunity, never the system's authorization decision.
-    func beginDeveloperToolsSetup() -> Bool {
-        guard let developerToolsDefaults, !developerToolsDefaults.bool(forKey: "developerToolsSetupStarted") else { return false }
-        developerToolsDefaults.set(true, forKey: "developerToolsSetupStarted")
-        return true
-    }
-
-    // Developer Tools permission belongs to this app, not the shared session.
-    init(defaults: UserDefaults? = nil, developerToolsDefaults: UserDefaults? = nil) {
+    init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
-        self.developerToolsDefaults = developerToolsDefaults ?? defaults
         let limit = defaults?.integer(forKey: "backgroundLimit") ?? 0
         backgroundLimit = Self.limits.contains(limit) ? limit : 0
         hibernateCollapsedWorkspaces = defaults?.bool(forKey: "hibernateCollapsedWorkspaces") ?? false

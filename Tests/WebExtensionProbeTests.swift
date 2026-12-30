@@ -74,6 +74,7 @@ final class WebExtensionProbeTests: XCTestCase {
         let candidate = try await host.library.review(.folder(source))
         try host.approve(candidate)
         XCTAssertTrue(host.needsRestart)
+        XCTAssertEqual(host.pendingChange(for: try XCTUnwrap(host.approvals.first)), "Enables on restart")
         XCTAssertTrue(host.actions.isEmpty)
         let startup = try ExtensionStartup.prepare(root: cef, approvals: ExtensionApproval.read(from: defaults))
         XCTAssertEqual(startup.paths.count, 1)
@@ -94,6 +95,67 @@ final class WebExtensionProbeTests: XCTestCase {
         XCTAssertTrue(next.paths.isEmpty)
         XCTAssertFalse(files.fileExists(atPath: path))
         try host.remove(try XCTUnwrap(host.approvals.first))
+    }
+
+    @MainActor
+    func testOptionsWithoutPopupAreScopedToTheApprovedStartupVersion() throws {
+        let manifest = """
+        {"manifest_version":3,"name":"Example","version":"1","options_ui":{"page":"/popup.html?from=manager#view"}}
+        """
+        try Data(manifest.utf8).write(to: source.appendingPathComponent("manifest.json"))
+        let record = try ExtensionDiscovery.read(.folder(source)).approval
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        try ExtensionApproval.save([record], to: defaults)
+        let startup = try ExtensionStartup.prepare(root: cef, approvals: [record])
+        XCTAssertTrue(startup.actions.isEmpty)
+        XCTAssertNil(startup.tabBridge)
+        let path = try XCTUnwrap(startup.paths.first)
+        let id = ExtensionDiscovery.identifier(for: Data(path.utf8))
+        let url = "chrome-extension://\(id)/popup.html?from=manager#view"
+        let standard = ExtensionHost(store: BrowserContext(.standard).store, defaults: defaults, session: startup)
+        let work = ExtensionHost(store: BrowserContext(BrowserProfile(id: UUID(), name: "Work")).store,
+                                 defaults: defaults, session: startup)
+        defer { standard.shutdown(); work.shutdown() }
+        XCTAssertEqual(standard.optionsURL(for: record), url)
+        XCTAssertEqual(work.optionsURL(for: record), url)
+        try standard.setEnabled(false, for: record)
+        let disabled = try XCTUnwrap(standard.approvals.first)
+        XCTAssertEqual(standard.pendingChange(for: disabled), "Disables on restart")
+        XCTAssertNil(standard.optionsURL(for: disabled))
+        XCTAssertThrowsError(try work.showOptions(for: record), "A stale profile cannot launch a disabled installation")
+        XCTAssertEqual(work.approvals, [disabled])
+        try work.setEnabled(true, for: disabled)
+        XCTAssertFalse(work.needsRestart)
+        XCTAssertEqual(work.optionsURL(for: record), url)
+        try work.remove(record)
+        XCTAssertTrue(work.needsRestart)
+        XCTAssertNil(work.optionsURL(for: record))
+        XCTAssertTrue(files.fileExists(atPath: path))
+    }
+
+    @MainActor
+    func testMissingDisabledSnapshotCanBeRepairedWithoutEnablingIt() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let library = ExtensionLibrary(root: cef)
+        let candidate = try await library.review(.folder(source))
+        var record = try library.install(candidate, replacing: nil)
+        record.disabled = true
+        try ExtensionApproval.save([record], to: defaults)
+        let startup = try ExtensionStartup.prepare(root: cef, approvals: [record])
+        let host = ExtensionHost(store: BrowserContext(.standard).store, defaults: defaults, session: startup)
+        defer { host.shutdown() }
+        let repair = try await library.review(record.source)
+        XCTAssertFalse(try host.shouldReview(repair, replacing: record))
+        library.discard(record.snapshot)
+        XCTAssertTrue(try host.shouldReview(repair, replacing: record))
+        try host.approve(repair, replacing: record)
+        let restored = try XCTUnwrap(host.approvals.first)
+        XCTAssertNotEqual(restored.snapshot, record.snapshot)
+        XCTAssertEqual(restored.folderOrigin, record.folderOrigin)
+        XCTAssertFalse(restored.enabled)
+        XCTAssertFalse(host.needsRestart)
+        try host.setEnabled(true, for: restored)
+        XCTAssertEqual(try ExtensionStartup.prepare(root: cef, approvals: host.approvals).paths.count, 1)
     }
 
     @MainActor
@@ -170,10 +232,12 @@ final class WebExtensionProbeTests: XCTestCase {
         XCTAssertFalse(host.needsRestart)
         let current = try XCTUnwrap(host.approvals.first)
         XCTAssertEqual(current.version, "1")
+        XCTAssertNil(host.pendingChange(for: current))
         try Data("New contents".utf8).write(to: source.appendingPathComponent("popup.html"))
         let candidate = try await host.library.review(sourceID)
         try host.approve(candidate, replacing: current)
         XCTAssertTrue(host.needsRestart)
+        XCTAssertEqual(host.pendingChange(for: try XCTUnwrap(host.approvals.first)), "Updates on restart")
         let next = try ExtensionStartup.prepare(root: cef, approvals: host.approvals)
         XCTAssertEqual(next.paths, startup.paths)
         XCTAssertEqual(next.actions.first?.id, startup.actions.first?.id)

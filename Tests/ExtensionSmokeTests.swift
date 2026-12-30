@@ -157,7 +157,10 @@ final class ExtensionSmokeTests: XCTestCase {
         defer { parent.orderOut(nil); controller.model.shutdown() }
         let context = try XCTUnwrap(controller.model.browser?.context)
         let store = context.store
-        let url = try XCTUnwrap(context.extensions?.actions.first?.url) + "?\(port)"
+        let action = try XCTUnwrap(context.extensions?.actions.first)
+        var parts = try XCTUnwrap(URLComponents(string: action.url))
+        parts.query = "port=\(port)"
+        let url = try XCTUnwrap(parts.string)
         let existing = NSApp.windows
         let frame = NSRect(x: 200, y: 200, width: 400, height: 400)
         let window = try XCTUnwrap(store.showExtension(url, in: parent, frame: frame, tabID: -1, resize: nil))
@@ -170,6 +173,46 @@ final class ExtensionSmokeTests: XCTestCase {
         })
         defer { created.performClose(nil) }
         XCTAssertFalse(created.parent === window)
+    }
+
+    @MainActor
+    func testOptionsOpenInASeparateWindowWithTheSelectedProfilesStorage() async throws {
+        let (server, port) = try await startServer()
+        defer { server.cancel() }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/options"))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let profile = BrowserProfile(id: UUID(), name: "Work")
+        let work = BrowserContext(profile, extensionDefaults: defaults)
+        let selected = BrowserSession(url: url, context: work)
+        let other = BrowserSession(url: url, context: BrowserContext(.standard))
+        defer { selected.close(); other.close() }
+        for page in [selected, other] {
+            for _ in 0..<200 where !page.finishedGET { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(page.finishedGET)
+        }
+        let host = try XCTUnwrap(work.extensions)
+        host.focus(selected.webView)
+        let action = try XCTUnwrap(host.actions.first)
+        let options = "chrome-extension://\(action.id)/options.html?source=settings#general"
+        XCTAssertFalse(BrowserContext(.ephemeral).store.showOptions(options))
+        XCTAssertFalse(work.store.showOptions(url.absoluteString))
+        let existing = NSApp.windows
+        XCTAssertTrue(work.store.showOptions(options))
+        let marker = "document.documentElement.dataset.options"
+        var value: String?
+        for _ in 0..<150 where value == nil {
+            try await Task.sleep(for: .milliseconds(20))
+            value = try await selected.webView.evaluateJavaScript(marker) as? String
+        }
+        let created = try XCTUnwrap(NSApp.windows.first { !existing.contains($0) && $0.isVisible && $0.canBecomeKey })
+        defer { created.performClose(nil) }
+        XCTAssertNil(created.parent)
+        XCTAssertNil(host.popup)
+        XCTAssertEqual(value, "?source=settings#general")
+        let untouched = try await other.webView.evaluateJavaScript(marker)
+        XCTAssertNil(untouched)
     }
 
     @MainActor
@@ -213,7 +256,7 @@ final class ExtensionSmokeTests: XCTestCase {
         let action = try XCTUnwrap(host.actions.first)
         XCTAssertEqual(host.actions.count, 1)
         XCTAssertEqual(action.name, "CorpusLab test")
-        XCTAssertEqual(action.url, "chrome-extension://\(action.id)/popup.html")
+        XCTAssertEqual(action.url, "chrome-extension://\(action.id)/popup.html?source=toolbar#home")
         let toolbar = try XCTUnwrap(controller.window?.toolbar)
         let item = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "Extension.\(action.id)" })
         let button = try XCTUnwrap(item.view as? NSButton)

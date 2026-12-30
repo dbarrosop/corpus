@@ -84,6 +84,8 @@ final class WorkspaceController {
     let tmux: Tmux?
     @ObservationIgnored var onUpdate: ((Update) -> Void)?
     @ObservationIgnored var backgroundTabSize: (() -> NSSize)?
+    @ObservationIgnored weak var closeWindow: NSWindow?
+    @ObservationIgnored private(set) var closing = false
     @ObservationIgnored var onDownload: (() -> Void)?
     @ObservationIgnored var onExtensionReview: ((String) -> Void)?
     @ObservationIgnored var onTerminalOpened: (() -> Void)?
@@ -109,12 +111,10 @@ final class WorkspaceController {
             }
         }
         configureMemoryPolicy()
-        if AdaptiveDarkMode.isSupported {
-            settings.onAdaptiveDarkModeChange = { [weak self] in self?.updateAdaptiveDarkMode() }
-            // Covers both the appearance picker and automatic macOS appearance changes.
-            appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.updateAdaptiveDarkMode() }
-            }
+        settings.onAdaptiveDarkModeChange = { [weak self] in self?.updateAdaptiveDarkMode() }
+        // Covers both the appearance picker and automatic macOS appearance changes.
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.updateAdaptiveDarkMode() }
         }
         settings.onZoomChange = { [weak self] in
             guard let self else { return }
@@ -164,6 +164,9 @@ final class WorkspaceController {
         profiles[index] = value
         session.savedProfiles = profiles
         for case let .browser(browser) in live.values where browser.context === context {
+            if !value.askLocation, let url = browser.webView.url {
+                context.store.revokeLocationGrant(url.absoluteString)
+            }
             browser.stopCapture(camera: !value.askCamera, microphone: !value.askMicrophone)
         }
         onUpdate?(.sidebar)
@@ -281,8 +284,21 @@ final class WorkspaceController {
                 if case .browser(let parent) = self.live[id] { parent.openedPopup = true }
                 return self.insertBrowserTab(nil, inBackground: inBackground, popup: true)
             }
-            browser.onClosePopup = { [weak self] in
-                DispatchQueue.main.async { self?.closePane(id, confirm: false) }
+            browser.onSiteClose = { [weak self, weak browser] in
+                DispatchQueue.main.async {
+                    guard let self, let browser, self.live[id]?.view === browser.webView,
+                          let (group, index) = self.session.location(of: id) else { return }
+                    let tab = self.session.workspaces[group].tabs[index]
+                    if tab.isPinned && !tab.isSplit && !browser.isPopup {
+                        self.release(id)
+                        self.session.update(id, content: .browser(nil))
+                        self.session.update(id, title: nil)
+                        if tab.id == self.session.tab?.id { self.showSelection() }
+                        else { self.onUpdate?(.sidebar) }
+                    } else {
+                        self.removePane(id)
+                    }
+                }
             }
             browser.onDownload = { [weak self] in self?.onDownload?() }
             browser.onExtensionReview = { [weak self, weak browser] item in
@@ -303,11 +319,13 @@ final class WorkspaceController {
             var lastURL = url
             browser.onChange = { [weak self, weak browser] in
                 guard let self, let browser else { return }
-                self.setTitle(browser.title, for: id, persist: browser.webView.title?.isEmpty == false)
-                if let url = browser.currentURL, url != lastURL, url.isWebAddress {
-                    lastURL = url
-                    self.session.update(id, content: .browser(url))
+                let address = browser.currentURL
+                if address != lastURL {
+                    lastURL = address
+                    self.session.update(id, content: .browser(address))
+                    self.session.update(id, title: nil)
                 }
+                self.setTitle(browser.title, for: id, persist: browser.retryURL == nil && browser.webView.title?.isEmpty == false)
                 if self.session.tab?.focus == id { self.onUpdate?(.status) }
             }
             if let state {
@@ -451,7 +469,7 @@ final class WorkspaceController {
     // Live navigation can get ahead of the coalesced session update.
     // Restored and hibernated panes only have their session address.
     func browserAddress(for pane: Pane) -> URL? {
-        if case .browser(let browser) = live[pane.id], let url = browser.currentURL { return url }
+        if case .browser(let browser) = live[pane.id] { return browser.currentURL }
         return pane.content.pageURL
     }
 
@@ -691,7 +709,16 @@ final class WorkspaceController {
     }
 
     private func closePane(_ id: UUID, confirm: Bool = true) {
-        guard !confirm || confirmClose([id]), let (group, tab) = session.location(of: id) else { return }
+        guard !closing, !confirm || confirmClose([id]), let (group, tab) = session.location(of: id) else { return }
+        let tabID = session.workspaces[group].tabs[tab].id
+        requestClose([id], valid: { model in
+            guard let (group, index) = model.session.location(of: id) else { return false }
+            return model.session.workspaces[group].tabs[index].id == tabID
+        }) { $0.removePane(id) }
+    }
+
+    private func removePane(_ id: UUID) {
+        guard let (group, tab) = session.location(of: id) else { return }
         if !session.workspaces[group].tabs[tab].removePane(id) {
             removeTabs([session.workspaces[group].tabs[tab].id])
         } else {
@@ -707,13 +734,12 @@ final class WorkspaceController {
     func closeTabs(_ ids: Set<UUID>, confirm: (([UUID]) -> Bool)? = nil) -> Bool {
         let tabs = session.tabs(matching: ids)
         let panes = tabs.map { $0.root.panes.map(\.id) }
-        guard !tabs.isEmpty, (confirm ?? confirmClose)(panes.flatMap { $0 }) else { return false }
-        // A terminal confirmation runs a nested event loop. Never close a
-        // new pane or a different selection on the strength of the old prompt.
-        let current = session.tabs(matching: ids)
-        guard tabs.map(\.id) == current.map(\.id), panes == current.map({ $0.root.panes.map(\.id) }) else { return false }
-        removeTabs(tabs.map(\.id))
-        return true
+        guard !closing, !tabs.isEmpty, (confirm ?? confirmClose)(panes.flatMap { $0 }) else { return false }
+        let tabIDs = tabs.map(\.id)
+        return requestClose(panes.flatMap { $0 }, valid: { model in
+            let current = model.session.tabs(matching: ids)
+            return tabIDs == current.map(\.id) && panes == current.map { $0.root.panes.map(\.id) }
+        }) { $0.removeTabs(tabIDs) }
     }
 
     private func removeTabs(_ ids: [UUID]) {
@@ -792,13 +818,17 @@ final class WorkspaceController {
     func deleteWorkspace(_ id: UUID, confirm: @MainActor (Workspace) -> Bool = WorkspaceController.confirmDeletion) {
         // A modal alert runs a nested event loop. Don't close a new pane
         // that wasn't present when the user was asked to confirm.
-        guard let group = session.workspaces.first(where: { $0.id == id }), confirm(group),
-              let index = session.workspaces.firstIndex(where: { $0.id == id }),
-              session.workspaces[index].paneIDs == group.paneIDs else { return }
-        let selected = session.selectedWorkspace == id
-        removeWorkspace(at: index)
-        if selected { showSelection() }
-        else { onUpdate?(.sidebar) }
+        guard !closing, let group = session.workspaces.first(where: { $0.id == id }), confirm(group) else { return }
+        let panes = group.paneIDs
+        requestClose(panes, valid: { model in
+            model.session.workspaces.first { $0.id == id }?.paneIDs == panes
+        }) { model in
+            guard let index = model.session.workspaces.firstIndex(where: { $0.id == id }) else { return }
+            let selected = model.session.selectedWorkspace == id
+            model.removeWorkspace(at: index)
+            if selected { model.showSelection() }
+            else { model.onUpdate?(.sidebar) }
+        }
     }
 
     private func removeWorkspace(at index: Int) {
@@ -841,8 +871,8 @@ final class WorkspaceController {
         var copy = session
         for pane in session.panes where pane.content.isBrowser {
             guard case .browser(let browser) = live[pane.id], !browser.context.profile.isPrivate,
-                  let url = browser.currentURL, url.isWebAddress, url != pane.content.pageURL else { continue }
-            copy.update(pane.id, content: .browser(url))
+                  browser.currentURL != pane.content.pageURL else { continue }
+            copy.update(pane.id, content: .browser(browser.currentURL))
             copy.update(pane.id, title: nil)
         }
         return copy
@@ -897,6 +927,14 @@ final class WorkspaceController {
 
     var hasActiveDownloads: Bool { contexts.values.contains { $0.downloads.hasActive } }
 
+    func requestQuit(_ commit: @escaping () -> Void) {
+        let panes = session.panes.map(\.id)
+        let downloads = hasActiveDownloads
+        requestClose(panes, valid: { model in
+            (downloads || !model.hasActiveDownloads) && model.session.panes.map(\.id) == panes
+        }) { _ in commit() }
+    }
+
     func shutdown() {
         pressure?.cancel()
         trimTask?.cancel()
@@ -908,6 +946,69 @@ final class WorkspaceController {
         for pane in live.values { pane.close() }
         live.removeAll()
         for context in contexts.values { context.extensions?.shutdown() }
+    }
+}
+
+extension WorkspaceController {
+    // CEF resolves closes individually. Run unload prompts serially, holding
+    // the layout, terminal sessions and reopen history until the last approval.
+    private struct ClosePlan {
+        let browsers: [UUID]
+        let valid: (WorkspaceController) -> Bool
+        let commit: (WorkspaceController) -> Void
+    }
+
+    @discardableResult
+    private func requestClose(_ ids: [UUID], valid: @escaping (WorkspaceController) -> Bool,
+                              commit: @escaping (WorkspaceController) -> Void) -> Bool {
+        guard !closing, valid(self) else { return false }
+        closing = true
+        // Ask pages with user interaction first: Chromium requires activation
+        // to show a beforeunload dialog. Always let Chromium decide.
+        var interacted: [UUID] = [], others: [UUID] = []
+        for id in ids {
+            guard case .browser(let browser) = live[id] else { continue }
+            if browser.receivedInput { interacted.append(id) } else { others.append(id) }
+        }
+        let instances = ids.map { live[$0].map { ObjectIdentifier($0.view) } }
+        let plan = ClosePlan(browsers: interacted + others, valid: { model in
+            valid(model) && instances == ids.map { model.live[$0].map { ObjectIdentifier($0.view) } }
+        }, commit: commit)
+        advanceClose(plan, from: 0)
+        return true
+    }
+
+    private func advanceClose(_ plan: ClosePlan, from start: Int) {
+        for index in start..<plan.browsers.count {
+            let id = plan.browsers[index]
+            guard case .browser(let browser) = live[id] else { continue }
+            let ready = browser.tryClose(in: closeWindow) { [weak self, weak browser] approved in
+                guard let self else { return }
+                if approved { browser?.close() }
+                guard approved, plan.valid(self) else {
+                    self.cancelClose(plan, count: approved ? index + 1 : index)
+                    return
+                }
+                self.advanceClose(plan, from: index + 1)
+            }
+            guard ready else { return }
+            browser.close()
+        }
+        closing = false
+        plan.commit(self)
+    }
+
+    private func cancelClose(_ plan: ClosePlan, count: Int) {
+        closing = false
+        // DoClose is mandatory, even if a later page vetoes the batch. Drop
+        // only already-closed instances; restore them lazily like dormant tabs.
+        var refresh = false
+        for id in plan.browsers.prefix(count) {
+            guard case .browser(let page) = live[id], !page.webView.hasBrowser else { continue }
+            live.removeValue(forKey: id)?.close()
+            if visibleTab?.root.pane(id) != nil { refresh = true }
+        }
+        if refresh { showSelection(zoomed: zoomed) }
     }
 }
 
@@ -986,18 +1087,20 @@ extension WorkspaceController {
         guard case .browser(let browser) = live[id] else { return nil }
         if let block = await browser.checkPageForHibernation(collapsed: candidate.collapsed) { return block }
         // The user can expand, switch, pin, close or merge tabs during IPC.
-        guard !Task.isCancelled, inactiveBrowser(id, requiresCollapse: candidate.collapsed) === browser,
+        guard !closing, !Task.isCancelled, inactiveBrowser(id, requiresCollapse: candidate.collapsed) === browser,
               browser.lastVisible == candidate.lastVisible else { return nil }
         if let block = browser.hibernationBlock { return block }
         guard !hasActiveDownloads else { return .download }
-        guard let state = browser.webView.saveHistory(scroll: browser.hibernationScroll) else { return .unavailable }
+        guard let state = browser.webView.saveHistory(scroll: browser.hibernationScroll) else {
+            return browser.webView.historyBlock
+        }
         sleeping[id] = state
         live.removeValue(forKey: id)?.close()
         return nil
     }
 
     func hibernateBackgroundPages(keeping limit: Int) async {
-        guard settings.hibernationEnabled else { return }
+        guard !closing, settings.hibernationEnabled else { return }
         var kept: [HibernationBlock: Int] = [:]
         var candidates = hibernationCandidates(kept: &kept)
         // Collapsed workspaces don't use up slots reserved for recent pages.

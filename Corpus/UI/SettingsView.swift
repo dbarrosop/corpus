@@ -47,11 +47,9 @@ struct SettingsView: View {
                             ForEach(SearchEngine.allCases, id: \.self) { Text($0.rawValue) }
                         }
                         Toggle("Suggest open tabs, bookmarks and history", isOn: $settings.suggestHistory)
-                        if AdaptiveDarkMode.isSupported {
-                            Toggle("Adaptive Dark Mode", isOn: $settings.adaptiveDarkMode)
-                            Text("Darken light websites when CorpusLab is dark. Use the moon button or ⇧⌘L to toggle it for the current site.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        Toggle("Adaptive Dark Mode", isOn: $settings.adaptiveDarkMode)
+                        Text("Darken light websites when CorpusLab is dark. Use the moon button or ⇧⌘L to toggle it for the current site.")
+                            .font(.caption).foregroundStyle(.secondary)
                         Picker("Page zoom", selection: $settings.pageZoom) {
                             ForEach(AppSettings.zoomValues, id: \.self) { Text("\($0)%") }
                         }
@@ -79,16 +77,26 @@ struct SettingsView: View {
                     Section("Browser memory") {
                         LabeledContent("Hibernating tabs", value: "\(model.sleepingCount)")
                         if let kept = model.lastHibernationSkips {
-                            DisclosureGroup("Browser panes kept live at last check: \(kept.values.reduce(0, +))") {
-                                ForEach(HibernationBlock.allCases, id: \.self) { reason in
-                                    if let count = kept[reason] {
-                                        LabeledContent(reason.rawValue, value: "\(count)")
-                                    }
-                                }
-                            }
+                            LabeledContent("Panes kept live at last check", value: "\(kept.values.reduce(0, +))")
+                        } else if !settings.hibernationEnabled {
+                            Text("Hibernation is off. All loaded pages stay live.")
+                        } else {
+                            Text("Choose Hibernate Eligible Tabs Now to see why pages stay live.")
                         }
                         Text("Counts cover all non-private profiles. Hibernation releases the web view, but Chromium may keep processes around for reuse.")
                             .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let kept = model.lastHibernationSkips, !kept.isEmpty {
+                        Section("Why browser panes stayed live") {
+                            let reasons = HibernationBlock.allCases.filter { kept[$0] != nil }
+                                .sorted { kept[$0, default: 0] > kept[$1, default: 0] }
+                            ForEach(reasons, id: \.self) { reason in
+                                LabeledContent(reason.rawValue, value: "\(kept[reason, default: 0])")
+                                    .monospacedDigit()
+                            }
+                            Text("One reason per pane at the last check. Choose Hibernate Eligible Tabs Now to refresh the counts.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .formStyle(.grouped)

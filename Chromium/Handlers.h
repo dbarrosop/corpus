@@ -24,7 +24,10 @@ typedef NS_ENUM(NSInteger, ChromiumDialog) {
 };
 
 typedef void (^ChromiumAuthReply)(NSString *_Nullable user, NSString *_Nullable password);
-typedef void (^ChromiumPermissionReply)(BOOL allowed);
+typedef NS_ENUM(NSInteger, ChromiumPermissionDecision) {
+    ChromiumPermissionDecisionDismiss, ChromiumPermissionDecisionDeny, ChromiumPermissionDecisionAllow
+};
+typedef void (^ChromiumPermissionReply)(ChromiumPermissionDecision decision);
 typedef void (^ChromiumDialogReply)(BOOL accepted, NSString *input);
 typedef void (^ChromiumFilesReply)(NSArray<NSString *> *paths);
 

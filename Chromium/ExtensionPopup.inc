@@ -17,6 +17,11 @@ public:
 }
 
 @implementation ChromiumProfile (Actions)
+- (BOOL)showOptions:(NSString *)url {
+    if (!self.isPersistent || ![url hasPrefix:@"chrome-extension://"]) return NO;
+    return standalone(url, context) != nullptr;
+}
+
 - (BOOL)extensionOpen:(NSString *)url {
     if (!self.isPersistent) return NO;
     auto it = extensions.find({context->GetCachePath().ToString(), url.UTF8String});
@@ -28,7 +33,7 @@ public:
     if (!frame) return NO;
     // The popup uses client-side routes after the initial document loads.
     NSString *document = [string(frame->GetURL()) componentsSeparatedByString:@"#"].firstObject;
-    return [document isEqualToString:url];
+    return [document isEqualToString:[url componentsSeparatedByString:@"#"].firstObject];
 }
 
 - (NSWindow *)showExtension:(NSString *)url inWindow:(NSWindow *)parent frame:(NSRect)frame tabID:(int)tab

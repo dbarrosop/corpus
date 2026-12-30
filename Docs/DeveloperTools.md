@@ -13,4 +13,8 @@ Open Network **before** reproducing the request. Use **⌥⌘R** to reload from 
 
 Use **Elements** to inspect live DOM and styles, **Console** to evaluate JavaScript, **Sources** to debug, **Performance** to record a profile and **Application** to inspect storage. Chromium controls the panels, recording options, log retention and exports. CorpusLab does not wrap the page’s Fetch, XHR or Console APIs or open a remote debugging port.
 
+## Sharing a HAR
+
+Use **Network → Export HAR** in Chromium DevTools. Its sanitized export omits sensitive headers such as `Cookie`, `Set-Cookie` and `Authorization`, **not all private data**. URLs and query strings, other headers, request payloads and response bodies can still be present. CorpusLab does not apply a second redaction pass. Inspect the file locally and remove sensitive fields before sharing it.
+
 **Only run code you trust.** Copied commands and exported files can contain credentials and private page data, even when the inspected page is private. Review them before sharing.

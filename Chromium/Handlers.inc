@@ -111,8 +111,9 @@ public:
         ChromiumPermission access = {};
         if (requested & camera) access |= ChromiumPermissionCamera;
         if (requested & mic) access |= ChromiumPermissionMicrophone;
-        request(text(origin), access, 0, ^(BOOL allowed) {
-            if (allowed && frame->IsValid() && frame->IsMain()) callback->Continue(requested);
+        request(text(origin), access, 0, ^(ChromiumPermissionDecision decision) {
+            if (decision == ChromiumPermissionDecisionAllow && frame->IsValid() && frame->IsMain())
+                callback->Continue(requested);
             else callback->Cancel();
         });
         return true;
@@ -122,11 +123,17 @@ public:
                                 uint32_t requested, CefRefPtr<CefPermissionPromptCallback> callback) override {
         auto request = page_.requestPermission;
         if (!request || requested != CEF_PERMISSION_TYPE_GEOLOCATION) {
-            callback->Continue(CEF_PERMISSION_RESULT_DENY);
+            callback->Continue(CEF_PERMISSION_RESULT_DISMISS);
             return true;
         }
-        request(text(origin), ChromiumPermissionLocation, id, ^(BOOL allowed) {
-            callback->Continue(allowed ? CEF_PERMISSION_RESULT_ACCEPT : CEF_PERMISSION_RESULT_DENY);
+        request(text(origin), ChromiumPermissionLocation, id, ^(ChromiumPermissionDecision decision) {
+            // DENY creates a persistent site exception. Profile policy, lack
+            // of a visible window and macOS authorization aren't site choices.
+            switch (decision) {
+                case ChromiumPermissionDecisionAllow: callback->Continue(CEF_PERMISSION_RESULT_ACCEPT); break;
+                case ChromiumPermissionDecisionDeny: callback->Continue(CEF_PERMISSION_RESULT_DENY); break;
+                case ChromiumPermissionDecisionDismiss: callback->Continue(CEF_PERMISSION_RESULT_DISMISS); break;
+            }
         });
         return true;
     }
@@ -174,12 +181,22 @@ public:
 
     bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> browser, const CefString &, bool reload,
                               CefRefPtr<CefJSDialogCallback> callback) override {
-        auto dialog = page_.scriptDialog;
+        __weak ChromiumView *page = page_;
+        auto dialog = page.scriptDialog;
         auto frame = browser->GetMainFrame();
         if (!dialog || !frame) callback->Continue(true, {});
         else dialog(reload ? ChromiumDialogReload : ChromiumDialogLeave,
                     text(CefFormatUrlForSecurityDisplay(frame->GetURL())), @"", @"",
-                    ^(BOOL accepted, NSString *) { callback->Continue(accepted, {}); });
+                    ^(BOOL accepted, NSString *) {
+                        callback->Continue(accepted, {});
+                        // A veto has no corresponding DoClose notification.
+                        if (!accepted && !reload) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                ChromiumView *view = page;
+                                if (view.closeCancelled) view.closeCancelled();
+                            });
+                        }
+                    });
         return true;
     }
 

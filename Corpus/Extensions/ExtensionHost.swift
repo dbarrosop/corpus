@@ -8,6 +8,7 @@ struct ExtensionStartup {
     private(set) var paths: [String] = []
     private(set) var requested: [ExtensionApproval] = []
     private(set) var actions: [ExtensionAction] = []
+    private(set) var options: [ExtensionSource: String] = [:]
     private(set) var tabBridge: URL?
     private(set) var issues: [ExtensionSource: String] = [:]
 
@@ -46,6 +47,9 @@ struct ExtensionStartup {
                 try files.moveItem(at: staging, to: destination)
                 startup.paths.append(destination.path)
                 if let action = ExtensionAction(package, directory: destination) { startup.actions.append(action) }
+                if let page = package.options {
+                    startup.options[approval.source] = "chrome-extension://\(package.identifier(in: destination))/\(page)"
+                }
             } catch {
                 try? files.removeItem(at: staging)
                 startup.issues[approval.source] = error.localizedDescription
@@ -80,7 +84,8 @@ final class ExtensionHost {
         let marker = root.appendingPathComponent("Marker")
         try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
         let manifest = """
-        {"manifest_version":3,"name":"CorpusLab test","version":"1","action":{"default_popup":"popup.html"},
+        {"manifest_version":3,"name":"CorpusLab test","version":"1",
+         "action":{"default_popup":"popup.html?source=toolbar#home"},"options_ui":{"page":"options.html?source=settings#general"},
          "permissions":["storage","declarativeNetRequestWithHostAccess"],"host_permissions":["http://127.0.0.1/*"],
          "declarative_net_request":{"rule_resources":[{"id":"local","enabled":true,"path":"rules.json"}]},
          "content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["marker.js"],"run_at":"document_end"}]}
@@ -96,6 +101,7 @@ final class ExtensionHost {
         document.addEventListener('labSize', event => chrome.runtime.sendMessage({size: event.detail}));
         chrome.storage.onChanged.addListener(changes => {
             if (changes.redacted) document.documentElement.dataset.redacted = 'yes';
+            if (changes.options) document.documentElement.dataset.options = changes.options.newValue;
             if (changes.viewport) document.documentElement.dataset.viewport = changes.viewport.newValue;
         });
         chrome.runtime.onMessage.addListener((message, sender, reply) => {
@@ -119,14 +125,18 @@ final class ExtensionHost {
             }
             reply();
         });
-        const port = Number(location.search.slice(1));
+        const port = Number(new URLSearchParams(location.search).get('port'));
         if (port > 0) {
             chrome.tabs.create({url: 'http://127.0.0.1:' + port + '/test-page'});
-        } else {
+        } else if (location.search === '?source=toolbar' && location.hash === '#home') {
             // Exercise both callback and promise forms without the tabs permission.
-            chrome.tabs.query({active: true, lastFocusedWindow: true}, async ([focused]) => {
-                const [current] = await chrome.tabs.query({active: true, currentWindow: true});
+            chrome.tabs.query({active: true, lastFocusedWindow: true, windowType: 'normal'}, async ([focused]) => {
+                const [current] = await chrome.tabs.query({active: true, currentWindow: true, highlighted: true});
                 if (!current?.active || !focused?.active || focused.id !== current.id || current.url !== focused.url) return;
+                const [byID] = await chrome.tabs.query({active: true, windowId: chrome.windows.WINDOW_ID_CURRENT});
+                if (byID?.id !== current.id || byID.url !== current.url) return;
+                const excluded = await chrome.tabs.query({active: true, currentWindow: true, highlighted: false});
+                if (excluded.length) return;
                 if (current.url === undefined && current.title === undefined) {
                     await chrome.storage.local.set({redacted: current.id});
                     return;
@@ -143,6 +153,10 @@ final class ExtensionHost {
         <body>Test extension<script src=popup.js></script></body>
         """
         try Data(html.utf8).write(to: marker.appendingPathComponent("popup.html"))
+        let options = "<!doctype html><title>Test options</title><script src=options.js></script>"
+        let notify = "chrome.storage.local.set({options: location.search + location.hash});"
+        try Data(options.utf8).write(to: marker.appendingPathComponent("options.html"))
+        try Data(notify.utf8).write(to: marker.appendingPathComponent("options.js"))
         return try ExtensionDiscovery.read(.folder(marker)).approval
     }
     #endif
@@ -169,14 +183,36 @@ final class ExtensionHost {
     var library: ExtensionLibrary { session.library }
     var needsRestart: Bool { approvals.filter(\.enabled) != session.requested }
 
+    func pendingChange(for record: ExtensionApproval) -> String? {
+        let original = session.requested.first { $0.id == record.id }
+        if !record.enabled { return original == nil ? nil : "Disables on restart" }
+        guard let original else { return "Enables on restart" }
+        return original == record ? nil : "Updates on restart"
+    }
+
+    func optionsURL(for record: ExtensionApproval) -> String? {
+        guard !stopped, store.isPersistent, approvals.contains(record), session.requested.contains(record) else { return nil }
+        return session.options[record.source]
+    }
+
+    func showOptions(for record: ExtensionApproval) throws {
+        refreshIfEnabled()
+        guard let url = optionsURL(for: record), store.showOptions(url) else {
+            throw WorkspaceError("Could not open options for \(record.name) in Chromium.")
+        }
+    }
+
     func issue(for record: ExtensionApproval) -> String? {
         session.requested.contains(record) ? session.issues[record.source] : nil
     }
 
     func shouldReview(_ candidate: ExtensionCandidate, replacing previous: ExtensionApproval) throws -> Bool {
         if try candidate.isUpdate(to: previous) { return true }
-        // A missing or damaged snapshot can be repaired from the reviewed version.
-        return issue(for: previous) != nil && previous.snapshot != nil && previous.digest == candidate.package.approval.digest
+        // Disabled installations don't get a startup integrity check. Let the
+        // same reviewed version restore a missing copy without enabling it.
+        guard let snapshot = previous.snapshot, previous.digest == candidate.package.approval.digest else { return false }
+        let manifest = library.location(snapshot).appendingPathComponent("manifest.json")
+        return issue(for: previous) != nil || !FileManager.default.fileExists(atPath: manifest.path)
     }
 
     func approve(_ candidate: ExtensionCandidate, replacing previous: ExtensionApproval? = nil) throws {

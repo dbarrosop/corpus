@@ -57,8 +57,7 @@ extension WorkspaceController {
 extension WorkspaceWindowController {
     @objc func findInPage() {
         guard let browser = model.browser else { return }
-        window?.makeKeyAndOrderFront(nil)
-        if developerPanel?.mode == .maximized { developerPanel?.restore() }
+        focusWorkspaceForCommand()
         workspace.findBar.show(browser)
     }
     @objc func findNext() { repeatFind(backwards: false) }
@@ -113,7 +112,7 @@ extension WorkspaceWindowController {
     @objc func showDOM() {
         guard let web = model.browser?.webView else { return }
         let script = "document.documentElement.outerHTML"
-        web.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self, weak web] result in
+        web.evaluateJavaScript(script, in: .defaultClient) { [weak self, weak web] result in
             guard let self, let web, model.browser?.webView === web else { return }
             guard case .success(let value) = result, let text = value as? String else {
                 NSSound.beep()

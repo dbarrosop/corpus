@@ -11,7 +11,10 @@ final class BrowserSession: NSObject {
     var onVisit: ((URL) -> Void)?
     var onNavigation: (() -> Void)?
     var onPopup: ((Bool) -> BrowserView?)?
-    var onClosePopup: (() -> Void)?
+    var onSiteClose: (() -> Void)?
+    private var closeReply: ((Bool) -> Void)?
+    private(set) weak var closeWindow: NSWindow?
+    var closing: Bool { closeReply != nil }
     var onDownload: (() -> Void)?
     var onExtensionReview: ((String) -> Void)?
     let isPopup: Bool
@@ -24,6 +27,8 @@ final class BrowserSession: NSObject {
     var openedPopup = false
     private var click: (ContinuousClock.Instant, LinkTarget)?
     private var pendingGET = false
+    private var pendingURL: URL?
+    private(set) var retryURL: URL?
     private(set) var finishedGET = false
     private var changePending = false
     private var closed = false
@@ -33,10 +38,10 @@ final class BrowserSession: NSObject {
     private let retry = NSButton(title: "Reload Page", target: nil, action: nil)
     private(set) var requestedURL: URL?
 
-    var currentURL: URL? { webView.url ?? requestedURL }
+    var currentURL: URL? { retryURL ?? webView.url ?? requestedURL }
     var address: String { currentURL?.absoluteString ?? "" }
     var title: String {
-        if let title = webView.title, !title.isEmpty { return title }
+        if retryURL == nil, let title = webView.title, !title.isEmpty { return title }
         return currentURL?.host ?? "New Tab"
     }
 
@@ -72,9 +77,14 @@ final class BrowserSession: NSObject {
             message.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
             message.widthAnchor.constraint(lessThanOrEqualTo: overlay.widthAnchor, multiplier: 0.8)
         ])
-        message.stringValue = started ? "Search or enter an address with ⌘L" : "Chromium could not start this page."
-        overlay.isHidden = isPopup
+        showBlankPage()
         if let url { load(url) }
+    }
+
+    private func showBlankPage() {
+        message.stringValue = started ? "Search or enter an address with ⌘L" : "Chromium could not start this page."
+        retry.isHidden = true
+        overlay.isHidden = isPopup
     }
 
     private func bind() {
@@ -88,10 +98,11 @@ final class BrowserSession: NSObject {
             if let url = URL(string: value), url.isWebAddress {
                 // Store listing changes via pushState don't get an OnLoadEnd.
                 let changedPage = webView.url?.host == url.host && webView.url?.path != url.path
+                webView.didChangeAddress(url)
                 webView.url = url
                 requestedURL = url
                 if changedPage { prepareStoreButton(on: url) }
-            } else if value == "about:blank" { webView.url = nil }
+            }
             changed()
         }
         webView.progressChanged = { [weak self] value in
@@ -106,25 +117,45 @@ final class BrowserSession: NSObject {
             }
             guard context.rulesValid else { fail("Check blocking rules in Profiles."); return false }
             if gesture, method == "GET", !form, reviewStoreRequest(url) { return false }
+            pendingURL = url
             pendingGET = method == "GET" && !form
             finishedGET = false
             onNavigation?()
             return true
         }
         webView.committed = { [weak self] address in
-            guard let self, let url = URL(string: address), url.isWebAddress else { return }
+            guard let self, !closed else { return }
+            // The initial blank document may commit after load() queued a
+            // real URL for an asynchronous profile. It is not a navigation.
+            if address == "about:blank", webView.url == nil && retryURL == nil { return }
+            let url = URL(string: address)
+            guard address == "about:blank" || url?.isWebAddress == true else { return }
             receivedInput = false
             click = nil
             appLinks.reset()
-            overlay.isHidden = true
-            webView.url = url
+            retryURL = nil
+            if address == "about:blank" {
+                pendingURL = nil
+                pendingGET = false
+                finishedGET = false
+                webView.title = nil
+                webView.url = nil
+                showBlankPage()
+                onNavigation?()
+            } else if let url {
+                // Check the final destination, including server redirects.
+                if !context.profile.askLocation { context.store.revokeLocationGrant(url.absoluteString) }
+                overlay.isHidden = true
+                webView.url = url
+            }
             webView.didCommit()
-            adaptiveDarkMode.didCommit(url)
-            requestedURL = url
+            adaptiveDarkMode.didCommit(webView.url)
+            requestedURL = webView.url
             changed()
         }
         webView.loaded = { [weak self] address, status in
             guard let self, !closed, let url = URL(string: address), url.isWebAddress, status > 0 else { return }
+            pendingURL = nil
             finishedGET = pendingGET
             pendingGET = false
             adaptiveDarkMode.documentReady()
@@ -134,12 +165,38 @@ final class BrowserSession: NSObject {
             Favicons.shared.refresh(from: webView, isPrivate: context.profile.isPrivate)
             changed()
         }
-        webView.failed = { [weak self] error, crashed in
+        webView.aborted = { [weak self] address in
+            guard let self, pendingURL?.absoluteString == address else { return }
+            pendingURL = nil
+            pendingGET = false
+            webView.navigationFailed()
+            changed()
+        }
+        webView.failed = { [weak self] error, address, crashed in
+            guard let self, !closed else { return }
+            webView.navigationFailed()
+            let target = address.flatMap(URL.init(string:))
+            // A failed provisional load doesn't change the committed page.
+            // Never fabricate a GET for a failed POST or form transaction.
+            let canRetry = pendingGET && target?.isWebAddress == true && pendingURL == target
+            pendingURL = nil
+            pendingGET = false
             if crashed {
-                self?.webView.closeDevTools()
-                self?.onNavigation?()
+                webView.closeDevTools()
+                onNavigation?()
+                NSAccessibility.post(element: webView, notification: .announcementRequested,
+                                     userInfo: [.announcement: error, .priority: NSAccessibilityPriorityLevel.high.rawValue])
             }
-            self?.fail(error)
+            if !crashed && !canRetry {
+                // Chromium can replace the previous document with its internal
+                // error page. Neither the old URL nor a failed POST is a GET
+                // we can offer to reload, duplicate or save to the session.
+                requestedURL = nil
+                webView.url = nil
+                webView.title = nil
+                adaptiveDarkMode.didCommit(nil)
+            }
+            fail(error, retry: canRetry ? target : nil)
         }
         webView.opened = { [weak self] address, background in
             guard let self, webView.window != nil, let url = URL(string: address) else { return }
@@ -161,9 +218,39 @@ final class BrowserSession: NSObject {
             return onPopup?(target == .backgroundTab)
         }
         webView.didClose = { [weak self] in
-            guard let self, isPopup else { return }
-            onClosePopup?()
+            guard let self, !closed else { return }
+            if closing { resolveClose(true) }
+            else { onSiteClose?() }
         }
+        webView.closeCancelled = { [weak self] in
+            guard let self, closing else { return }
+            // Continue(false) resumes the renderer asynchronously. Trying
+            // another close before its unload reply reaches CEF can coalesce
+            // both requests and strand the second one. Round-trip to the
+            // renderer without running page JavaScript before allowing retry.
+            webView.command("Runtime.getIsolateId") { [weak self] _ in self?.resolveClose(false) }
+        }
+    }
+
+    /// Return true only if teardown may proceed synchronously. An inactive
+    /// pane still needs the workspace window for its beforeunload sheet.
+    func tryClose(in window: NSWindow?, deferred: @escaping (Bool) -> Void) -> Bool {
+        // An untouched new-tab placeholder has no site to unload. A real
+        // popup can host a script-created document even at about:blank.
+        if !isPopup && currentURL == nil && !overlay.isHidden { return true }
+        closeWindow = window ?? webView.window
+        closeReply = deferred
+        guard webView.tryCloseBrowser() else { return false }
+        closeReply = nil
+        closeWindow = nil
+        return true
+    }
+
+    private func resolveClose(_ accepted: Bool) {
+        let reply = closeReply
+        closeReply = nil
+        closeWindow = nil
+        reply?(accepted)
     }
 
     private func changed() {
@@ -175,18 +262,23 @@ final class BrowserSession: NSObject {
         }
     }
 
-    private func fail(_ error: String) {
+    private func fail(_ error: String, retry target: URL? = nil) {
         finishedGET = false
+        retryURL = target
         message.stringValue = error
         overlay.isHidden = false
-        retry.isHidden = requestedURL == nil
+        let canReload = currentURL != nil
+        retry.title = canReload ? "Reload Page" : "Go Back"
+        retry.action = canReload ? #selector(reload) : #selector(backFromError)
+        retry.isHidden = !canReload && !webView.canGoBack
         changed()
     }
 
     func load(_ url: URL) {
         guard !closed, url.isWebAddress else { return }
+        retryURL = nil
         requestedURL = url
-        guard context.rulesValid else { fail("Check blocking rules in Profiles."); return }
+        guard context.rulesValid else { fail("Check blocking rules in Profiles.", retry: url); return }
         guard started else { fail("Chromium could not start this page."); return }
         finishedGET = false
         overlay.isHidden = true
@@ -215,8 +307,10 @@ final class BrowserSession: NSObject {
         onChange?()
     }
 
+    @objc private func backFromError() { webView.goBack() }
+
     @objc func reload() {
-        if !overlay.isHidden, let requestedURL { load(requestedURL) }
+        if let retryURL { load(retryURL) }
         else if webView.url != nil { webView.reload() }
         else if let requestedURL { load(requestedURL) }
     }
@@ -235,7 +329,9 @@ final class BrowserSession: NSObject {
         onVisit = nil
         onNavigation = nil
         onPopup = nil
-        onClosePopup = nil
+        onSiteClose = nil
+        closeReply = nil
+        closeWindow = nil
         onDownload = nil
         onExtensionReview = nil
     }

@@ -24,8 +24,7 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
     var onBookmark: (() -> Void)?
     private var actions: [(id: String, item: NSToolbarItem)] = []
     private var items: [NSToolbarItem] {
-        let browsing = AdaptiveDarkMode.isSupported ? [darkMode, bookmark] : [bookmark]
-        return [sidebar, workspace, back, forward, address] + actions.map(\.item) + browsing + [library, downloads, split]
+        [sidebar, workspace, back, forward, address] + actions.map(\.item) + [darkMode, bookmark, library, downloads, split]
     }
 
     init(model: WorkspaceController) {
@@ -206,15 +205,13 @@ final class NavigationToolbar: NSObject, NSToolbarDelegate, NSTextFieldDelegate 
         updateActions()
         let loading = session?.webView.isLoading == true
         let url = session?.webView.url
-        if AdaptiveDarkMode.isSupported {
-            let mode = session?.adaptiveDarkMode
-            let active = mode?.canToggle == true && mode?.isEnabled == true
-            let action = active ? "Disable" : "Enable"
-            let label = "\(action) Adaptive Dark Mode for \(mode?.host ?? "This Site")"
-            darkMode.isEnabled = mode?.canToggle == true
-            darkMode.image = Self.symbol(active ? "moon.fill" : "moon", label)
-            darkMode.toolTip = "\(label) (⇧⌘L)"
-        }
+        let mode = session?.adaptiveDarkMode
+        let active = mode?.canToggle == true && mode?.isEnabled == true
+        let action = active ? "Disable" : "Enable"
+        let label = "\(action) Adaptive Dark Mode for \(mode?.host ?? "This Site")"
+        darkMode.isEnabled = mode?.canToggle == true
+        darkMode.image = Self.symbol(active ? "moon.fill" : "moon", label)
+        darkMode.toolTip = "\(label) (⇧⌘L)"
         let saved = url.flatMap { model.library.bookmark($0, in: model.profile) } != nil
         bookmark.isEnabled = !model.profile.isPrivate && url?.isWebAddress == true
         bookmark.toolTip = saved ? "Remove Bookmark" : "Bookmark Page"

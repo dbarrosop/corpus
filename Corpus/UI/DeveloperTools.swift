@@ -185,7 +185,7 @@ final class DeveloperTools: NSView {
                 }
                 return false;
             })()
-            """, in: nil, in: .page) { [weak self] result in
+            """, in: .page) { [weak self] result in
             if self?.onClose != nil, (try? result.get()) as? Bool != true { NSSound.beep() }
         }
     }
@@ -231,5 +231,9 @@ extension WorkspaceWindowController {
         developerPanel?.showNetwork()
     }
 
-    @objc func reloadOrigin() { model.browser?.webView.reloadFromOrigin() }
+    @objc func reloadOrigin() {
+        guard let browser = model.browser, browser.currentURL != nil else { return }
+        if browser.retryURL != nil { browser.reload() }
+        else { browser.webView.reloadFromOrigin() }
+    }
 }

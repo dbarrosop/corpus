@@ -11,13 +11,8 @@ struct ExtensionAction {
     init?(_ package: ExtensionPackage, directory: URL) {
         guard let popup = package.popup else { return nil }
         name = package.approval.name
-        id = package.id.storeID ?? ExtensionDiscovery.identifier(for: Data(directory.path.utf8))
-        var components = URLComponents()
-        components.scheme = "chrome-extension"
-        components.host = id
-        components.path = "/" + popup
-        guard let address = components.string else { return nil }
-        url = address
+        id = package.identifier(in: directory)
+        url = "chrome-extension://\(id)/\(popup)"
         icons = package.iconPaths.map { directory.appendingPathComponent($0) }
     }
 

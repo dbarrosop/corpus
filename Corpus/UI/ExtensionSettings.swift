@@ -15,8 +15,10 @@ struct ExtensionSettings: View {
     var body: some View {
         Form {
             Section {
-                Label(profile.name, systemImage: "person.crop.circle").font(.headline)
-                Text("Extensions run in all regular profiles, each with separate data. Private browsing is excluded.")
+                Label("All regular profiles", systemImage: "person.2").font(.headline)
+                Text("Changes apply to all current and future regular profiles. Each has separate data. Private browsing is excluded.")
+                Text("Options open in a Chromium window for \(profile.name).")
+                    .font(.caption).foregroundStyle(.secondary)
                 if host.needsRestart {
                     Label("Quit and reopen CorpusLab to apply changes. Disabled or removed extensions may still be running.",
                           systemImage: "arrow.clockwise").foregroundStyle(.orange)
@@ -92,14 +94,21 @@ struct ExtensionSettings: View {
     }
 
     private func row(_ record: ExtensionApproval) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let status = host.pendingChange(for: record) ?? (record.enabled ? "Enabled" : "Disabled")
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 VStack(alignment: .leading) {
                     Text(record.name).fontWeight(.medium).lineLimit(2)
-                    Text("\(record.source.label) · \(record.version ?? "Unknown version") · \(record.enabled ? "Enabled" : "Disabled")")
+                    Text("\(record.source.label) · \(record.version ?? "Unknown version") · \(status)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if host.optionsURL(for: record) != nil {
+                    Button("Options…") {
+                        do { try host.showOptions(for: record) }
+                        catch { failure = error.localizedDescription }
+                    }
+                }
                 Button("Check for Update…") { inspect(record.source) }
                     .help(record.source.storeID == nil ? "Review the original folder again" : "Check the Chrome Web Store")
                 Toggle("Enabled", isOn: Binding(get: { record.enabled }, set: { enabled in

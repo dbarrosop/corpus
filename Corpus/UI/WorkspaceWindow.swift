@@ -131,7 +131,6 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var commandPalette: CommandPalette?
     var developerPanel: DeveloperTools? { workspace.developerTools }
     private let navigation: NavigationToolbar
-    private var acceptedClose = false
     private var reportedError = false
 
     init(model: WorkspaceController, developerTools: DeveloperToolsSetup = DeveloperToolsSetup()) {
@@ -150,6 +149,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.tabbingMode = .disallowed
         window.acceptsMouseMovedEvents = true
         window.delegate = self
+        model.closeWindow = window
         window.center()
         navigation.attach(to: window)
         navigation.onBookmark = { [weak self] in self?.toggleBookmark() }
@@ -262,11 +262,16 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        acceptedClose = confirmQuit()
-        return acceptedClose
+        // The application owns this single workspace window. Use exactly
+        // the same deferred quit path as Cmd-Q, even with DevTools open.
+        NSApp.terminate(self)
+        return false
     }
 
-    func shouldTerminate() -> Bool { acceptedClose || confirmQuit() }
+    func requestQuit(_ commit: @escaping () -> Void) {
+        guard !model.closing, confirmQuit() else { return }
+        model.requestQuit(commit)
+    }
 
     private func confirmQuit() -> Bool {
         guard model.confirmClose() else { return false }
@@ -286,7 +291,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         alert.runModal()
     }
 
+    func focusWorkspaceForCommand() {
+        // Restoring the dock can make Chromium's separate window key. Give
+        // focus back to the workspace before AppKit starts field editing.
+        if developerPanel?.mode == .maximized { developerPanel?.restore() }
+        window?.makeKeyAndOrderFront(nil)
+    }
+
     func focusAddress() {
+        focusWorkspaceForCommand()
         // A terminal can open a URL beside itself without creating an
         // intermediate blank tab. Escape leaves the terminal untouched.
         navigation.focusAddress()

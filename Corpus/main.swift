@@ -51,7 +51,7 @@ do {
             // Exercise CEF shutdown with an attached DevTools frontend too.
             controller.showDeveloperTools()
             guard page.hasDevTools else { fatalError("DevTools did not attach") }
-            page.evaluateJavaScript("6 * 7", in: nil, in: .page) { result in
+            page.evaluateJavaScript("6 * 7", in: .page) { result in
                 guard (try? result.get()) as? Int == 42 else { fatalError("Renderer not ready") }
                 NSApp.terminate(nil)
             }

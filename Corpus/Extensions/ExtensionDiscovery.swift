@@ -4,6 +4,7 @@ import Foundation
 struct ExtensionManifest: Decodable, Sendable {
     struct ContentScript: Decodable { let matches: [String] }
     struct Connections: Decodable { let matches: [String]? }
+    struct OptionsUI: Decodable { let page: String? }
     struct Action: Decodable {
         let defaultPopup: String?
         let defaultIcon: Icons?
@@ -39,6 +40,8 @@ struct ExtensionManifest: Decodable, Sendable {
         case name, version, key, permissions, background, action, icons
         case defaultLocale = "default_locale"
         case manifestVersion = "manifest_version"
+        case optionsUI = "options_ui"
+        case optionsPage = "options_page"
         case hostPermissions = "host_permissions"
         case optionalPermissions = "optional_permissions"
         case optionalHostPermissions = "optional_host_permissions"
@@ -58,6 +61,8 @@ struct ExtensionManifest: Decodable, Sendable {
     let externallyConnectable: Connections?
     let background: Background?
     let action: Action?
+    let optionsUI: OptionsUI?
+    let optionsPage: String?
     let icons: Icons?
     let defaultLocale: String?
 
@@ -91,8 +96,13 @@ struct ExtensionPackage: Identifiable, Sendable {
     let approval: ExtensionApproval
     let manifest: ExtensionManifest
     let popup: String?
+    let options: String?
     let iconPaths: [String]
     var id: ExtensionSource { approval.source }
+
+    func identifier(in directory: URL) -> String {
+        id.storeID ?? ExtensionDiscovery.identifier(for: Data(directory.path.utf8))
+    }
 }
 
 enum ExtensionDiscovery {
@@ -187,11 +197,24 @@ enum ExtensionDiscovery {
             guard !relative.contains("\\"), reviewed.contains(relative) else { return nil }
             return relative
         }
-        let popup = manifest.action?.defaultPopup.flatMap(resource)
+        // Pages are URL references, not filenames. Check the decoded path against
+        // the reviewed files, keeping query and fragment out of the file lookup.
+        func page(_ reference: String) -> String? {
+            guard !reference.hasPrefix("//"), !reference.contains("\\"),
+                  reference.rangeOfCharacter(from: .controlCharacters) == nil,
+                  var parts = URLComponents(string: reference), parts.scheme == nil, parts.host == nil,
+                  !parts.percentEncodedPath.lowercased().contains("%2f"),
+                  let path = resource(parts.path) else { return nil }
+            parts.path = path
+            return parts.string
+        }
+        let popup = manifest.action?.defaultPopup.flatMap(page)
+        let options = (manifest.optionsUI?.page ?? manifest.optionsPage).flatMap(page)
         let icons = (manifest.action?.defaultIcon?.paths ?? []) + (manifest.icons?.paths ?? [])
         let name = manifest.displayName(in: destination ?? folder, paths: paths)
         let approval = ExtensionApproval(source: source, name: name, digest: digest, version: manifest.version, access: manifest.access)
-        return ExtensionPackage(approval: approval, manifest: manifest, popup: popup, iconPaths: icons.compactMap(resource))
+        return ExtensionPackage(approval: approval, manifest: manifest, popup: popup, options: options,
+                                iconPaths: icons.compactMap(resource))
     }
 
     private static func directory(_ url: URL) throws -> Bool {

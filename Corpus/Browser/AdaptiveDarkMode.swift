@@ -2,7 +2,6 @@ import Foundation
 
 @MainActor
 final class AdaptiveDarkMode {
-    static let isSupported = true
     private weak var view: BrowserView?
     private(set) var host: String?
     private var siteOverride: Bool?
@@ -55,7 +54,7 @@ final class AdaptiveDarkMode {
             return false;
         })()
         """
-        view.evaluateJavaScript(detect, in: nil, in: .defaultClient) { [weak self, generation] result in
+        view.evaluateJavaScript(detect, in: .defaultClient) { [weak self, generation] result in
             guard let self, self.generation == generation, self.host == host,
                   case .success(let value) = result, let dark = value as? Bool else { return }
             self.view?.command("Emulation.setAutoDarkModeOverride", ["enabled": !dark])

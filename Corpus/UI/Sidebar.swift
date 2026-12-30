@@ -317,7 +317,9 @@ private struct TabRow: View {
         }
         Divider()
         Button("Close \(ids.count) Tabs", role: .destructive) {
-            if model.closeTabs(ids) { selection.clear() }
+            // retainVisible clears removed rows once Chromium approves. A
+            // cancelled unload should leave the selection intact.
+            model.closeTabs(ids)
         }
     }
 

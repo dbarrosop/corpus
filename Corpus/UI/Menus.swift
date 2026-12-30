@@ -91,9 +91,7 @@ extension WorkspaceWindowController: NSMenuItemValidation {
         command(view, "Command Palette…", "k", #selector(showPalette))
         command(view, "Open Location", "l", #selector(location))
         command(view, "Reload", "r", #selector(reload))
-        if AdaptiveDarkMode.isSupported {
-            command(view, "Adaptive Dark Mode for This Site", "l", #selector(toggleAdaptiveDarkMode), [.command, .shift])
-        }
+        command(view, "Adaptive Dark Mode for This Site", "l", #selector(toggleAdaptiveDarkMode), [.command, .shift])
         command(view, "Toggle Sidebar", "s", #selector(sidebar), [.command, .shift])
         view.addItem(.separator())
         command(view, "Split Right with Browser", "d", #selector(browserRight))
@@ -149,8 +147,9 @@ extension WorkspaceWindowController: NSMenuItemValidation {
             item.state = developerPanel == nil ? .off : .on
             return model.browser != nil
         case #selector(toggleBookmark): return model.browser?.webView.url?.isWebAddress == true && !model.profile.isPrivate
-        case #selector(reload), #selector(findInPage), #selector(findNext), #selector(findPrevious),
-             #selector(showDOM), #selector(showDeveloperTools), #selector(showNetwork), #selector(reloadOrigin): return model.browser != nil
+        case #selector(reload), #selector(reloadOrigin): return model.browser?.currentURL != nil
+        case #selector(findInPage), #selector(findNext), #selector(findPrevious),
+             #selector(showDOM), #selector(showDeveloperTools), #selector(showNetwork): return model.browser != nil
         case #selector(moveUpInSidebar): return model.neighboringTab(-1) != nil
         case #selector(moveDownInSidebar): return model.neighboringTab(1) != nil
         case #selector(numberedTab(_:)): return model.session.workspace.tabs.indices.contains(item.tag)

@@ -169,7 +169,7 @@ final class LinkNavigationTests: XCTestCase {
         opener.load(home)
         try await waitForLoad(opener, path: "/")
 
-        // Hold back the normal KVO callback to exercise a quit in the same turn.
+        // Hold back the coalesced address update to exercise a quit in the same turn.
         opener.onChange = nil
         let route = "dots/" + String(repeating: "a", count: 64) + "~" + String(repeating: "b", count: 32)
         let location = home.absoluteString + route + "?mode=one%2Btwo&filter=a#section/3"

@@ -25,6 +25,11 @@ NS_SWIFT_UI_ACTOR
     NS_SWIFT_NAME(init(identifier:)); // nil: private, empty: global
 - (void)setBlockedHosts:(NSArray<NSString *> *)hosts;
 - (BOOL)showClearData;
+- (void)revokeLocationGrant:(NSString *)address;
+#if DEBUG
+- (void)seedLocationGrant:(NSString *)address;
+- (BOOL)hasLocationGrant:(NSString *)address;
+#endif
 @property(nonatomic, readonly) BOOL isPersistent;
 @end
 
@@ -34,6 +39,7 @@ NS_SWIFT_UI_ACTOR
     NS_SWIFT_NAME(showExtension(_:in:frame:tabID:resize:));
 - (void)closeExtension:(NSString *)url;
 - (BOOL)extensionOpen:(NSString *)url;
+- (BOOL)showOptions:(NSString *)url;
 @end
 
 NS_SWIFT_UI_ACTOR
@@ -48,10 +54,13 @@ CORPUS_HANDLER_PROPERTIES
 @property(nonatomic, copy, nullable) BOOL (^beforeNavigation)(NSString *url, NSString *method, BOOL gesture, BOOL form);
 @property(nonatomic, copy, nullable) void (^committed)(NSString *address);
 @property(nonatomic, copy, nullable) void (^loaded)(NSString *address, int status);
-@property(nonatomic, copy, nullable) void (^failed)(NSString *error, BOOL terminated);
+@property(nonatomic, copy, nullable) void (^failed)(NSString *error, NSString *_Nullable address, BOOL terminated);
+@property(nonatomic, copy, nullable) void (^aborted)(NSString *address);
+@property(nonatomic, copy, nullable) void (^mediaActivity)(NSString *event);
 @property(nonatomic, copy, nullable) ChromiumView *_Nullable (^popup)(NSString *address, BOOL background);
 @property(nonatomic, copy, nullable) void (^opened)(NSString *address, BOOL background);
 @property(nonatomic, copy, nullable) void (^didClose)(void);
+@property(nonatomic, copy, nullable) void (^closeCancelled)(void);
 @property(nonatomic, copy, nullable) void (^found)(BOOL result);
 @property(nonatomic, copy, nullable) void (^resultReceived)(int identifier, BOOL success, NSData *result);
 @property(nonatomic, copy, nullable) void (^disconnected)(void);
@@ -73,6 +82,7 @@ CORPUS_HANDLER_PROPERTIES
 - (void)search:(NSString *)text forward:(BOOL)forward next:(BOOL)next;
 - (nullable NSWindow *)openDevTools:(ChromiumView *)frontend NS_SWIFT_NAME(openDevTools(frontend:));
 - (void)closeDevTools;
+- (BOOL)tryCloseBrowser;
 - (void)close;
 - (BOOL)sendProtocolMessage:(NSData *)message;
 - (void)visitHistory:(void (^)(NSString *address, BOOL current, BOOL unsafeToRestore, BOOL last))visitor;

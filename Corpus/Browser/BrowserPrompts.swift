@@ -26,7 +26,7 @@ final class BrowserPrompts {
 
     func reset() {
         attempts = 0
-        permission?.finish(false)
+        permission?.finish(.dismiss)
         if let sheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
         sheet = nil
     }
@@ -101,14 +101,14 @@ final class BrowserPrompts {
     func requestPermission(_ address: String, access: ChromiumPermission, id: UInt64,
                            reply: @escaping ChromiumPermissionReply) {
         guard let session, let window, let origin = URL(string: address), let page = session.webView.url else {
-            return reply(false)
+            return reply(.dismiss)
         }
         let request = SitePermission(session: session, origin: origin, page: page, access: access, id: id) {
-            [weak self] allowed in
+            [weak self] decision in
             self?.permission = nil
-            reply(allowed)
+            reply(decision)
         }
-        guard request.isAllowed, let host = origin.host else { return reply(false) }
+        guard request.isAllowed, let host = origin.host else { return reply(.dismiss) }
         let prompt = NSAlert()
         let resource: String
         switch access {
@@ -116,7 +116,7 @@ final class BrowserPrompts {
         case .microphone: resource = "microphone"
         case [.camera, .microphone]: resource = "camera and microphone"
         case .location: resource = "location"
-        default: return reply(false)
+        default: return reply(.dismiss)
         }
         let site = origin.port.map { "\(host):\($0)" } ?? host
         prompt.messageText = "Allow \(site) to access your \(resource)?"
@@ -127,7 +127,7 @@ final class BrowserPrompts {
         prompt.beginSheetModal(for: window) { [weak request] response in
             guard let request else { return }
             if response == .alertSecondButtonReturn { request.requestSystemAccess() }
-            else { request.finish(false) }
+            else { request.finish(response == .alertFirstButtonReturn ? .deny : .dismiss) }
         }
     }
 
@@ -176,7 +176,16 @@ final class BrowserPrompts {
                 return reply(true, "") // Don't let beforeunload prevent capture revocation.
             }
         }
-        guard let window else { return reply(leaving, "") }
+        let owner: NSWindow?
+        if kind == .leave, let session, session.closing {
+            owner = session.closeWindow
+            if owner?.isMiniaturized == true { owner?.deminiaturize(nil) }
+            // Never silently approve a destructive close behind another sheet.
+            guard Self.canPrompt(owner) else { return reply(false, "") }
+        } else {
+            owner = window
+        }
+        guard let window = owner else { return reply(leaving, "") }
         let prompt = NSAlert()
         let source = origin.isEmpty ? "Web page" : origin
         prompt.messageText = leaving ? "\(kind == .reload ? "Reload" : "Leave") \(source)?" : "\(source) says"
@@ -233,7 +242,7 @@ private final class SitePermission: NSObject, @preconcurrency CLLocationManagerD
 
     func requestSystemAccess() {
         Task {
-            guard isAllowed else { return finish(false) }
+            guard isAllowed else { return finish(.dismiss) }
             if access == .location {
                 let manager = CLLocationManager()
                 location = manager
@@ -243,18 +252,18 @@ private final class SitePermission: NSObject, @preconcurrency CLLocationManagerD
                 return
             }
             if access.contains(.camera) {
-                guard await AVCaptureDevice.requestAccess(for: .video), isAllowed else { return finish(false) }
+                guard await AVCaptureDevice.requestAccess(for: .video), isAllowed else { return finish(.dismiss) }
             }
             if access.contains(.microphone) {
-                guard await AVCaptureDevice.requestAccess(for: .audio) else { return finish(false) }
+                guard await AVCaptureDevice.requestAccess(for: .audio) else { return finish(.dismiss) }
             }
-            finish(isAllowed)
+            finish(isAllowed ? .allow : .dismiss)
         }
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard manager.authorizationStatus != .notDetermined else { return }
-        finish(manager.authorizationStatus == .authorizedAlways && isAllowed)
+        finish(manager.authorizationStatus == .authorizedAlways && isAllowed ? .allow : .dismiss)
     }
 
     func withdraw() {
@@ -263,10 +272,10 @@ private final class SitePermission: NSObject, @preconcurrency CLLocationManagerD
         location = nil
     }
 
-    func finish(_ allowed: Bool) {
+    func finish(_ decision: ChromiumPermissionDecision) {
         let completion = reply
         withdraw()
-        completion?(allowed)
+        completion?(decision)
     }
 }
 

@@ -53,13 +53,37 @@ final class ExtensionDiscoveryTests: XCTestCase {
         XCTAssertThrowsError(try read(manifest))
     }
 
-    func testPopupMustBeAFileInTheReviewedTree() throws {
-        for path in ["../manifest.json", "//elsewhere.test", "https://elsewhere.test", "missing.html"] {
+    func testPopupAndOptionsMustNameReviewedFilesWithinTheExtension() throws {
+        try files.createDirectory(at: folder.appendingPathComponent("ui"), withIntermediateDirectories: false)
+        try Data().write(to: folder.appendingPathComponent("ui/page.html"))
+        for path in ["../manifest.json", "//elsewhere.test/manifest.json", "https://elsewhere.test/manifest.json",
+                     "chrome-extension://other/manifest.json", "missing.html?ok#home", "?ui/page.html", "#manifest.json",
+                     "ui/%2e%2e/manifest.json", "ui%2Fpage.html", "%5cmanifest.json", "///manifest.json"] {
             let package = try read("""
-            {"manifest_version":3,"name":"Example","version":"1","action":{"default_popup":"\(path)"}}
+            {"manifest_version":3,"name":"Example","version":"1","action":{"default_popup":"\(path)"},
+             "options_ui":{"page":"\(path)"}}
             """)
-            XCTAssertNil(package.popup)
+            XCTAssertNil(package.popup, path)
+            XCTAssertNil(package.options, path)
         }
+    }
+
+    func testPopupAndOptionsKeepQueryAndFragmentSeparateFromTheReviewedPath() throws {
+        try Data().write(to: folder.appendingPathComponent("my popup.html"))
+        try Data().write(to: folder.appendingPathComponent("options.html"))
+        let package = try read("""
+        {"manifest_version":3,"name":"Example","version":"1",
+         "action":{"default_popup":"/my%20popup.html?go=a%2Fb&from=button#panel/1"},
+         "options_ui":{"page":"./options.html?mode=a%26b#settings"},"options_page":"manifest.json"}
+        """)
+        let action = try XCTUnwrap(ExtensionAction(package, directory: folder))
+        XCTAssertEqual(action.url, "chrome-extension://\(action.id)/my%20popup.html?go=a%2Fb&from=button#panel/1")
+        XCTAssertEqual(package.options, "options.html?mode=a%26b#settings")
+        let legacy = try read("""
+        {"manifest_version":3,"name":"Example","version":"1","options_page":"/options.html#advanced"}
+        """)
+        XCTAssertEqual(legacy.options, "options.html#advanced")
+        XCTAssertNil(ExtensionAction(legacy, directory: folder))
     }
 
     func testToolbarIconPrefersActionSizesWithinPackage() throws {

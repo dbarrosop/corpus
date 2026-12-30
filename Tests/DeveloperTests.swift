@@ -296,6 +296,42 @@ extension DeveloperTests {
     }
 
     @MainActor
+    func testWorkspaceCommandsReturnFocusFromMaximizedDevTools() throws {
+        let model = WorkspaceController(session: Session())
+        let controller = WorkspaceWindowController(model: model)
+        let window = try XCTUnwrap(controller.window)
+        let previous = NSApp.mainMenu
+        NSApp.mainMenu = controller.makeMenu()
+        defer {
+            controller.developerPanel?.close()
+            window.orderOut(nil)
+            model.shutdown()
+            NSApp.mainMenu = previous
+        }
+        window.makeKeyAndOrderFront(nil)
+        model.showSelection()
+        controller.showDeveloperTools()
+        let tools = try XCTUnwrap(controller.developerPanel)
+        let inspector = try XCTUnwrap(tools.inspector)
+        tools.maximize()
+        inspector.makeKey()
+        try press(3, .maskCommand) // ⌘F
+        XCTAssertEqual(tools.mode, .docked)
+        XCTAssertFalse(controller.workspace.findBar.isHidden)
+        let find = try XCTUnwrap((window.firstResponder as? NSTextView)?.delegate as? NSSearchField)
+        XCTAssertTrue(find.isDescendant(of: controller.workspace.findBar))
+        if NSApp.isActive { XCTAssertTrue(window.isKeyWindow) }
+        tools.maximize()
+        inspector.makeKey()
+        try press(37, .maskCommand) // ⌘L
+        XCTAssertEqual(tools.mode, .docked)
+        let field = try XCTUnwrap((window.firstResponder as? NSTextView)?.delegate as? NSTextField)
+        XCTAssertFalse(field === find)
+        XCTAssertTrue(field.window === window)
+        if NSApp.isActive { XCTAssertTrue(window.isKeyWindow) }
+    }
+
+    @MainActor
     func testDevToolsShortcutsAndSplitTargets() async throws {
         let model = WorkspaceController(session: Session())
         let controller = WorkspaceWindowController(model: model)

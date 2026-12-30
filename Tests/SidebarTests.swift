@@ -346,6 +346,9 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(text as? String, "edited")
         XCTAssertFalse(model.canReopen)
         model.closeChildPane(first.focus)
+        // The populated browser must complete Chromium's unload before
+        // the adjacent terminal becomes the only remaining pane.
+        for _ in 0..<100 where model.closing { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertNil(model.live[first.focus])
         XCTAssertFalse(model.hasSplit)
         model.closeChildPane(split.focus)

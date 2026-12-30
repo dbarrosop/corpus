@@ -59,7 +59,7 @@ final class Favicons {
         return [...document.querySelectorAll('link[rel]')].filter(l => /(^|\\s)(icon|apple-touch-icon)(\\s|$)/i.test(l.rel))
             .map(l => ({ href: l.href, rel: l.rel.toLowerCase(), sizes: l.getAttribute('sizes') || '', type: l.type || '' }))
         """
-        webView.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+        webView.callAsyncJavaScript(script, arguments: [:], in: .defaultClient) { [weak self] result in
             let links = (try? result.get()) as? [[String: String]] ?? []
             let candidates = Self.candidates(links, page: page)
             Task { @MainActor [weak self] in await self?.load(candidates, key: key, persist: !isPrivate) }

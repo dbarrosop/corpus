@@ -105,11 +105,15 @@ final class AppDelegate: NSObject, ChromiumDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { main != nil }
 
     func requestQuit() {
-        guard !quitting, main?.shouldTerminate() != false else { return }
+        guard !quitting else { return }
+        guard let main else { return finishQuit() }
+        main.requestQuit { [weak self] in self?.finishQuit() }
+    }
+
+    private func finishQuit() {
         quitting = true
         control = nil
-        main?.window?.orderOut(nil)
-        main?.developerPanel?.close()
+        main?.window?.close()
         main?.model.shutdown()
         main = nil
         GhosttyRuntime.shared.stop()

@@ -107,9 +107,11 @@ public:
         if (view.resultReceived) view.resultReceived(identifier, success, [NSData dataWithBytes:bytes length:count]);
     }
     void OnDevToolsEvent(CefRefPtr<CefBrowser>, const CefString &method, const void *params, size_t count) override {
-        if (method != "Runtime.executionContextCreated") return;
         ChromiumView *view = view_;
-        if (view.scriptContextCreated) view.scriptContextCreated([NSData dataWithBytes:params length:count]);
+        if (method == "Runtime.executionContextCreated" && view.scriptContextCreated)
+            view.scriptContextCreated([NSData dataWithBytes:params length:count]);
+        else if ((method == "Media.playerCreated" || method == "WebAudio.contextCreated") && view.mediaActivity)
+            view.mediaActivity(string(method));
     }
     void OnDevToolsAgentDetached(CefRefPtr<CefBrowser>) override {
         ChromiumView *view = view_;
@@ -146,7 +148,22 @@ public:
 };
 }
 
+// CEF snapshots the initial bounds before a named profile finishes loading.
+// Size the native child at insertion, not just on subsequent window resizes.
+// Swift's empty/error overlays are siblings of this host, never its children.
+@interface ChromiumHostView : NSView
+@end
+
+@implementation ChromiumHostView
+- (void)didAddSubview:(NSView *)child {
+    [super didAddSubview:child];
+    child.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    child.frame = self.bounds;
+}
+@end
+
 @interface ChromiumView (Lifecycle)
+- (NSView *)contentHost;
 - (void)attach:(CefRefPtr<CefBrowser>)browser;
 - (void)detach;
 @end
@@ -172,6 +189,44 @@ static CefRefPtr<CefBrowser> standalone(NSString *, CefRefPtr<CefRequestContext>
     }
     return self;
 }
+// A saved grant bypasses OnShowPermissionPrompt. Chromium is migrating
+// location from a content setting to separate approximate/precise options.
+- (BOOL)hasLocationOptionsGrant:(const CefString &)site {
+    auto entry = context->GetWebsiteSetting(site, site, CEF_CONTENT_SETTING_TYPE_GEOLOCATION_WITH_OPTIONS);
+    if (!entry || entry->GetType() != VTYPE_DICTIONARY) return NO;
+    auto parts = entry->GetDictionary();
+    return parts->GetInt("approximate") == CEF_CONTENT_SETTING_VALUE_ALLOW ||
+           parts->GetInt("precise") == CEF_CONTENT_SETTING_VALUE_ALLOW;
+}
+- (void)revokeLocationGrant:(NSString *)address {
+    if (!context || !address.length) return;
+    const CefString site = address.UTF8String;
+    if ([self hasLocationOptionsGrant:site])
+        context->SetWebsiteSetting(site, site, CEF_CONTENT_SETTING_TYPE_GEOLOCATION_WITH_OPTIONS, nullptr);
+    const auto legacy = CEF_CONTENT_SETTING_TYPE_GEOLOCATION;
+    if (context->GetContentSetting(site, site, legacy) == CEF_CONTENT_SETTING_VALUE_ALLOW)
+        context->SetContentSetting(site, site, legacy, CEF_CONTENT_SETTING_VALUE_DEFAULT);
+}
+#if DEBUG
+// Inspect the Chromium setting directly: the JS Permissions API also
+// reflects macOS authorization, which shouldn't be requested by tests.
+- (BOOL)hasLocationGrant:(NSString *)address {
+    const CefString site = address.UTF8String;
+    return [self hasLocationOptionsGrant:site] ||
+           context->GetContentSetting(site, site, CEF_CONTENT_SETTING_TYPE_GEOLOCATION) == CEF_CONTENT_SETTING_VALUE_ALLOW;
+}
+- (void)seedLocationGrant:(NSString *)address {
+    if (!context || !NSClassFromString(@"XCTestCase")) return;
+    const CefString site = address.UTF8String;
+    auto parts = CefDictionaryValue::Create();
+    parts->SetInt("approximate", CEF_CONTENT_SETTING_VALUE_ALLOW);
+    parts->SetInt("precise", CEF_CONTENT_SETTING_VALUE_ALLOW);
+    auto value = CefValue::Create();
+    value->SetDictionary(parts);
+    context->SetWebsiteSetting(site, site, CEF_CONTENT_SETTING_TYPE_GEOLOCATION_WITH_OPTIONS, value);
+    context->SetContentSetting(site, site, CEF_CONTENT_SETTING_TYPE_GEOLOCATION, CEF_CONTENT_SETTING_VALUE_ALLOW);
+}
+#endif
 - (BOOL)showClearData {
     // Use the engine's own full-profile removal UI, including IndexedDB and
     // service workers. Deleting cookies alone is not "clear website data".
@@ -184,8 +239,9 @@ static CefRefPtr<CefBrowser> standalone(NSString *, CefRefPtr<CefRequestContext>
 namespace {
 CefWindowInfo childWindow(ChromiumView *view) {
     CefWindowInfo info;
-    info.SetAsChild(CAST_NSVIEW_TO_CEF_WINDOW_HANDLE(view),
-                    CefRect(0, 0, view.bounds.size.width, view.bounds.size.height));
+    NSView *host = [view contentHost];
+    info.SetAsChild(CAST_NSVIEW_TO_CEF_WINDOW_HANDLE(host),
+                    CefRect(0, 0, host.bounds.size.width, host.bounds.size.height));
     info.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
     return info;
 }
@@ -328,13 +384,16 @@ public:
         if (frame->IsMain() && view.loaded) view.loaded(string(frame->GetURL()), status);
     }
     void OnLoadError(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, ErrorCode code,
-                     const CefString &error, const CefString &) override {
+                     const CefString &error, const CefString &address) override {
+        if (!frame->IsMain()) return;
         ChromiumView *view = view_;
-        if (frame->IsMain() && code != ERR_ABORTED && view.failed) view.failed(string(error), NO);
+        if (code == ERR_ABORTED) {
+            if (view.aborted) view.aborted(string(address));
+        } else if (view.failed) view.failed(string(error), string(address), NO);
     }
     void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus, int, const CefString &) override {
         ChromiumView *view = view_;
-        if (view.failed) view.failed(@"The web process stopped.", YES);
+        if (view.failed) view.failed(@"The web process stopped.", nil, YES);
     }
     void OnFindResult(CefRefPtr<CefBrowser>, int, int count, const CefRect &, int, bool final) override {
         ChromiumView *view = view_;
@@ -484,6 +543,16 @@ static CefRefPtr<CefBrowser> standalone(NSString *url, CefRefPtr<CefRequestConte
     CefRefPtr<CefBrowser> _browser;
     CefRefPtr<CefRegistration> _observer;
     BOOL _closed;
+    ChromiumHostView *_contentHost;
+}
+
+- (NSView *)contentHost {
+    if (!_contentHost) {
+        _contentHost = [[ChromiumHostView alloc] initWithFrame:self.bounds];
+        _contentHost.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [self addSubview:_contentHost positioned:NSWindowBelow relativeTo:nil];
+    }
+    return _contentHost;
 }
 
 - (BOOL)startInProfile:(ChromiumProfile *)profile {
@@ -577,10 +646,16 @@ static CefRefPtr<CefBrowser> standalone(NSString *url, CefRefPtr<CefRequestConte
     return handle.window;
 }
 
+// A false result defers the decision to DoClose or OnBeforeUnloadDialog.
+- (BOOL)tryCloseBrowser {
+    return !_browser || _closed || _browser->GetHost()->TryCloseBrowser();
+}
+
 - (void)close {
     if (_closed) return;
     _closed = YES;
     self.didClose = nil;
+    self.closeCancelled = nil;
     _observer = nullptr;
     if (!_browser) return;
     [self closeDevTools];
@@ -590,6 +665,7 @@ static CefRefPtr<CefBrowser> standalone(NSString *url, CefRefPtr<CefRequestConte
 - (void)detach {
     _browser = nullptr;
     // The CEF child view's dealloc notifies CEF (WindowDestroyed).
-    for (NSView *child in self.subviews.copy) [child removeFromSuperview];
+    [_contentHost removeFromSuperview];
+    _contentHost = nil;
 }
 @end

@@ -92,7 +92,7 @@ extension BrowserView {
             globalThis.stopCorpusStoreReview = stop;
             observer.observe(document, {childList:true, subtree:true});
             match();
-            """, arguments: ["listing": page.absoluteString, "request": request.absoluteString], in: nil,
+            """, arguments: ["listing": page.absoluteString, "request": request.absoluteString],
             in: .defaultClient, completionHandler: nil)
     }
 }

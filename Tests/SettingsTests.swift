@@ -253,11 +253,6 @@ extension SettingsTests {
         let menu = controller.makeMenu()
         let item = menu.item(withTitle: "View")?.submenu?.item(withTitle: "Adaptive Dark Mode for This Site")
         let button = window.toolbar?.items.first { $0.itemIdentifier.rawValue == "AdaptiveDarkMode" }
-        guard AdaptiveDarkMode.isSupported else {
-            XCTAssertNil(item)
-            XCTAssertNil(button)
-            return
-        }
         let toggle = try XCTUnwrap(item)
         let moon = try XCTUnwrap(button)
         XCTAssertFalse(controller.validateMenuItem(toggle))
@@ -331,7 +326,6 @@ extension SettingsTests {
 
     @MainActor
     func testAdaptiveDarkModeRenderingAndAppearance() async throws {
-        guard AdaptiveDarkMode.isSupported else { throw XCTSkip("Chromium lacks Adaptive Dark Mode") }
         let appearance = NSApp.appearance
         defer { NSApp.appearance = appearance }
         NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -380,7 +374,6 @@ extension SettingsTests {
 
     @MainActor
     func testAdaptiveDarkModePreservesDarkDiffWithoutColorSchemeDeclaration() async throws {
-        guard AdaptiveDarkMode.isSupported else { throw XCTSkip("Chromium lacks Adaptive Dark Mode") }
         let browser = BrowserSession(url: nil, adaptiveDarkModeEnabled: true)
         let view = browser.webView
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 410),
